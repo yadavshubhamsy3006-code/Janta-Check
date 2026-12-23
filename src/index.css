@@ -1,5 +1,7 @@
 @import "tailwindcss";
 @import "leaflet/dist/leaflet.css";
+@import "maplibre-gl/dist/maplibre-gl.css";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
@@ -12,6 +14,12 @@
     font-family: var(--font-sans);
     background-color: #F8FAFC;
     color: #0F172A;
+    transition: background-color 220ms ease, color 220ms ease;
+  }
+
+  html.dark body {
+    background-color: #07101f;
+    color: #f1f5f9;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -21,6 +29,76 @@
   .font-mono {
     font-family: var(--font-mono);
   }
+}
+
+/* Site-wide crisp Dark Mode surface & typography harmonization */
+html.dark .bg-\[\#F8FAFC\] {
+  background-color: #07101f !important;
+}
+html.dark .bg-white:not(.leaflet-container *):not([data-preserve-light="true"]) {
+  background-color: #0e1a2e !important;
+}
+html.dark .bg-white\/95:not([data-preserve-light="true"]) {
+  background-color: rgba(14, 26, 46, 0.94) !important;
+}
+html.dark .bg-slate-50:not(.leaflet-container *) {
+  background-color: #13223a !important;
+}
+html.dark .bg-slate-100:not(.leaflet-container *) {
+  background-color: #1a2d49 !important;
+}
+html.dark .border-slate-200:not(.leaflet-container *) {
+  border-color: #1f3354 !important;
+}
+html.dark .border-slate-300:not(.leaflet-container *) {
+  border-color: #2b446c !important;
+}
+html.dark .text-\[\#0F172A\]:not([data-preserve-light="true"]),
+html.dark .text-\[\#14213D\]:not([data-preserve-light="true"]) {
+  color: #f1f5f9 !important;
+}
+html.dark .text-slate-900:not([data-preserve-light="true"]) {
+  color: #f8fafc !important;
+}
+html.dark .text-slate-700:not([data-preserve-light="true"]) {
+  color: #cbd5e1 !important;
+}
+html.dark .text-slate-600:not([data-preserve-light="true"]) {
+  color: #94a3b8 !important;
+}
+html.dark .text-slate-500:not([data-preserve-light="true"]) {
+  color: #94a3b8 !important;
+}
+html.dark .hover\:bg-slate-50:hover {
+  background-color: #1a2d49 !important;
+}
+html.dark .hover\:bg-slate-100:hover {
+  background-color: #213758 !important;
+}
+html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(.bg-white\/\[0\.07\]),
+html.dark textarea,
+html.dark select {
+  background-color: #0b1628;
+  color: #f1f5f9;
+  border-color: #243b5f;
+}
+html.dark .leaflet-popup-content-wrapper,
+html.dark .leaflet-popup-tip {
+  background-color: #0e1a2e;
+  color: #f1f5f9;
+  border-color: #243b5f;
+}
+html.dark .bg-sky-50 {
+  background-color: rgba(14, 165, 233, 0.14) !important;
+}
+html.dark .bg-emerald-50 {
+  background-color: rgba(16, 185, 129, 0.14) !important;
+}
+html.dark .bg-amber-50 {
+  background-color: rgba(245, 158, 11, 0.14) !important;
+}
+html.dark .bg-red-50 {
+  background-color: rgba(239, 68, 68, 0.14) !important;
 }
 
 .tabular-nums {
@@ -37,4 +115,110 @@
   border-radius: 12px;
   box-shadow: 0 10px 25px -5px rgba(20, 33, 61, 0.14);
   border: 1px solid #E2E8F0;
+}
+
+/* Janta Check 3D Smart City Map (MapLibre GL — Bright Daylight Style) */
+.jc-maplib .maplibregl-canvas {
+  outline: none;
+}
+
+.jc-maplib .maplibregl-ctrl-attrib {
+  background: rgba(255, 255, 255, 0.72) !important;
+  color: rgba(15, 23, 42, 0.72) !important;
+  font-size: 9px !important;
+  border-radius: 8px 0 0 0;
+  padding: 2px 6px !important;
+  backdrop-filter: blur(6px);
+}
+
+.jc-maplib .maplibregl-ctrl-attrib a {
+  color: #0284c7 !important;
+}
+
+.jc-maplib .maplibregl-ctrl-bottom-right {
+  bottom: 0;
+  right: 0;
+  z-index: 10;
+}
+
+@keyframes jcPinFloat {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes jcHaloRing {
+  0% {
+    transform: translate(-50%, -50%) scale(0.7);
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(2.25);
+    opacity: 0;
+  }
+}
+
+.jc-pin-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  cursor: pointer;
+  transform-origin: bottom center;
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), opacity 260ms ease;
+}
+
+.jc-pin-wrap:hover,
+.jc-pin-wrap[data-active="true"] {
+  z-index: 40;
+  transform: scale(1.1);
+}
+
+.jc-pin-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  animation: jcPinFloat 3.4s ease-in-out infinite;
+}
+
+.jc-pin-halo {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  width: 34px;
+  height: 16px;
+  border-radius: 9999px;
+  pointer-events: none;
+  animation: jcHaloRing 2.4s ease-out infinite;
+}
+
+.jc-pin-callout {
+  opacity: 0.96;
+  transform: translateY(0);
+  transition: transform 160ms ease, opacity 160ms ease;
+  pointer-events: none;
+}
+
+.jc-pin-wrap[data-compact="true"] .jc-pin-callout {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+.jc-pin-wrap[data-compact="true"]:hover .jc-pin-callout,
+.jc-pin-wrap[data-active="true"] .jc-pin-callout {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jc-pin-body,
+  .jc-pin-halo {
+    animation: none !important;
+  }
+  .jc-pin-wrap {
+    transition: none !important;
+  }
 }

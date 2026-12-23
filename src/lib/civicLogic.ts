@@ -1,13 +1,22 @@
 import type {
   AIAnalysisResult,
   BadgeDefinition,
+  CityHeatmapMarker,
+  CityHeatmapResponse,
+  CityZoneColor,
+  CityZoneHeatmap,
+  CivicCampaign,
   CivicReport,
   CivicTrendInsight,
   DuplicateMatch,
   EscalationInfo,
+  GovernmentPortalTarget,
+  HeatmapCategoryFilter,
+  HeatmapTimeFilter,
   IssueCategory,
   IssueSeverity,
   PriorityLabel,
+  PriorityVisualTier,
   ReportStatus,
   ResolutionVerification,
   WardStat,
@@ -622,3 +631,585 @@ export function filterNearbyReports(
     .filter((item) => item.distance_meters <= radiusMeters)
     .sort((a, b) => a.distance_meters - b.distance_meters);
 }
+
+/**
+ * Maps priority label or numeric score (0-100) to consistent Red / Yellow / Green civic triage tiers.
+ * Red = High & Critical (>= 55), Yellow = Mid / Medium (30-54), Green = Low (< 30).
+ */
+export function getPriorityVisualTier(labelOrScore: PriorityLabel | number): PriorityVisualTier {
+  if (typeof labelOrScore === 'number') {
+    if (labelOrScore >= 55) {
+      return {
+        tier: 'high',
+        colorName: 'red',
+        hex: '#EF4444',
+        badgeLabel: 'High Priority · Red',
+        shortLabel: 'High (Red)',
+      };
+    }
+    if (labelOrScore >= 30) {
+      return {
+        tier: 'mid',
+        colorName: 'yellow',
+        hex: '#F59E0B',
+        badgeLabel: 'Mid Priority · Yellow',
+        shortLabel: 'Mid (Yellow)',
+      };
+    }
+    return {
+      tier: 'low',
+      colorName: 'green',
+      hex: '#10B981',
+      badgeLabel: 'Low Priority · Green',
+      shortLabel: 'Low (Green)',
+    };
+  }
+
+  if (labelOrScore === 'Critical' || labelOrScore === 'High') {
+    return {
+      tier: 'high',
+      colorName: 'red',
+      hex: '#EF4444',
+      badgeLabel: `${labelOrScore} Priority · Red`,
+      shortLabel: 'High (Red)',
+    };
+  }
+  if (labelOrScore === 'Medium') {
+    return {
+      tier: 'mid',
+      colorName: 'yellow',
+      hex: '#F59E0B',
+      badgeLabel: 'Medium Priority · Yellow',
+      shortLabel: 'Mid (Yellow)',
+    };
+  }
+  return {
+    tier: 'low',
+    colorName: 'green',
+    hex: '#10B981',
+    badgeLabel: 'Low Priority · Green',
+    shortLabel: 'Low (Green)',
+  };
+}
+
+export const GOVERNMENT_PORTALS: Record<
+  GovernmentPortalTarget,
+  { name: string; portalUrl: string; departmentNote: string }
+> = {
+  CPGRAMS: {
+    name: 'CPGRAMS — Central Public Grievance Redress & Monitoring System',
+    portalUrl: 'https://pgportal.gov.in/',
+    departmentNote: 'Department of Administrative Reforms & Public Grievances (Govt. of India)',
+  },
+  'Swachhata MoHUA': {
+    name: 'Swachhata — Ministry of Housing & Urban Affairs',
+    portalUrl: 'https://swachhata.mohua.gov.in/',
+    departmentNote: 'Urban Sanitation, Solid Waste & Civic Cleanliness Portal',
+  },
+  'State Municipal Portal': {
+    name: 'State & Municipal Public Works Grievance Desk',
+    portalUrl: 'https://pgportal.gov.in/',
+    departmentNote: 'State Urban Development & Municipal Corporation Escalation',
+  },
+};
+
+export function formatGovernmentGrievanceText(
+  campaign: Pick<
+    CivicCampaign,
+    | 'id'
+    | 'title'
+    | 'target_authority'
+    | 'portal_url'
+    | 'category'
+    | 'locality'
+    | 'report_id'
+    | 'description'
+    | 'support_count'
+    | 'creator_name'
+    | 'created_at'
+  >,
+  linkedReport?: Pick<CivicReport, 'latitude' | 'longitude' | 'priority_label' | 'priority_score' | 'status'>
+): string {
+  const portal = GOVERNMENT_PORTALS[campaign.target_authority];
+  const lines = [
+    `PUBLIC INFRASTRUCTURE GRIEVANCE ESCALATION PACKET`,
+    `Janta Check Campaign Ref: ${campaign.id}`,
+    `Target Official Portal: ${portal?.name || campaign.target_authority} (${campaign.portal_url})`,
+    `Date Logged: ${new Date(campaign.created_at).toLocaleDateString('en-IN')}`,
+    `--------------------------------------------------`,
+    `Subject: ${campaign.title}`,
+    `Issue Category: ${CATEGORY_LABELS[campaign.category] || campaign.category}`,
+    `Locality / Ward: ${campaign.locality}`,
+    `Community Signatures Supporting Escalation: ${campaign.support_count}`,
+    `Initiated By: ${campaign.creator_name}`,
+  ];
+
+  if (campaign.report_id) {
+    lines.push(`Linked Janta Check Report ID: ${campaign.report_id}`);
+  }
+  if (linkedReport) {
+    lines.push(
+      `GPS Coordinates: ${linkedReport.latitude.toFixed(5)}, ${linkedReport.longitude.toFixed(5)}`,
+      `Triage Priority Score: ${linkedReport.priority_label} (${linkedReport.priority_score}/100)`,
+      `Current Status: ${linkedReport.status}`
+    );
+  }
+
+  lines.push(
+    ``,
+    `Details of Civic Problem & Requested Municipal Action:`,
+    campaign.description.trim(),
+    ``,
+    `Submitted via Janta Check Civic Accountability Platform for transparent citizen-to-government grievance forwarding.`
+  );
+
+  return lines.join('\n');
+}
+
+export function computeDynamicZoneColor(stats: {
+  pending: number;
+  total_complaints: number;
+  highSeverityCount?: number;
+}): { zone: CityZoneColor; healthScore: number } {
+  const weightedPressure = stats.pending * 1.15 + (stats.highSeverityCount || 0) * 1.4;
+  const resolvedRatio =
+    stats.total_complaints > 0
+      ? (stats.total_complaints - stats.pending) / stats.total_complaints
+      : 1;
+
+  let zone: CityZoneColor = 'GREEN';
+  if (weightedPressure >= 45 || (stats.pending >= 5 && resolvedRatio < 0.45)) {
+    zone = 'RED';
+  } else if (weightedPressure >= 12 || stats.pending >= 2) {
+    zone = 'YELLOW';
+  }
+
+  const rawHealth =
+    stats.total_complaints === 0
+      ? 96
+      : Math.round(
+          Math.max(
+            18,
+            Math.min(
+              98,
+              92 - stats.pending * 0.72 - (stats.highSeverityCount || 0) * 0.9 + resolvedRatio * 14
+            )
+          )
+        );
+
+  return { zone, healthScore: rawHealth };
+}
+
+interface ZoneBlueprint {
+  area_id: string;
+  area_name: string;
+  matchKey: string;
+  latitude: number;
+  longitude: number;
+  grid_center: [number, number];
+  grid_size: [number, number];
+  sampleCounts: {
+    pothole: number;
+    garbage: number;
+    streetlight: number;
+    road_damage: number;
+    incomplete_construction: number;
+    resolved: number;
+  };
+}
+
+const CITY_ZONE_BLUEPRINTS: ZoneBlueprint[] = [
+  {
+    area_id: 'AREA001',
+    area_name: 'Electronic City',
+    matchKey: 'electronic',
+    latitude: 12.845,
+    longitude: 77.66,
+    grid_center: [-26, -18],
+    grid_size: [28, 24],
+    sampleCounts: {
+      pothole: 55,
+      garbage: 40,
+      streetlight: 30,
+      road_damage: 12,
+      incomplete_construction: 8,
+      resolved: 45,
+    },
+  },
+  {
+    area_id: 'AREA002',
+    area_name: 'Indiranagar',
+    matchKey: 'indiranagar',
+    latitude: 12.9784,
+    longitude: 77.6408,
+    grid_center: [0, -18],
+    grid_size: [24, 24],
+    sampleCounts: {
+      pothole: 24,
+      garbage: 11,
+      streetlight: 9,
+      road_damage: 14,
+      incomplete_construction: 6,
+      resolved: 22,
+    },
+  },
+  {
+    area_id: 'AREA003',
+    area_name: 'Koramangala',
+    matchKey: 'koramangala',
+    latitude: 12.9352,
+    longitude: 77.6245,
+    grid_center: [26, -18],
+    grid_size: [28, 24],
+    sampleCounts: {
+      pothole: 9,
+      garbage: 12,
+      streetlight: 5,
+      road_damage: 4,
+      incomplete_construction: 3,
+      resolved: 34,
+    },
+  },
+  {
+    area_id: 'AREA004',
+    area_name: 'MG Road Central',
+    matchKey: 'mg road',
+    latitude: 12.9756,
+    longitude: 77.6066,
+    grid_center: [-26, 16],
+    grid_size: [28, 24],
+    sampleCounts: {
+      pothole: 4,
+      garbage: 3,
+      streetlight: 5,
+      road_damage: 2,
+      incomplete_construction: 1,
+      resolved: 28,
+    },
+  },
+  {
+    area_id: 'AREA005',
+    area_name: 'Jayanagar',
+    matchKey: 'jayanagar',
+    latitude: 12.9298,
+    longitude: 77.5838,
+    grid_center: [0, 16],
+    grid_size: [24, 24],
+    sampleCounts: {
+      pothole: 2,
+      garbage: 1,
+      streetlight: 2,
+      road_damage: 2,
+      incomplete_construction: 1,
+      resolved: 31,
+    },
+  },
+  {
+    area_id: 'AREA006',
+    area_name: 'Whitefield Tech Hub',
+    matchKey: 'whitefield',
+    latitude: 12.9698,
+    longitude: 77.75,
+    grid_center: [26, 16],
+    grid_size: [28, 24],
+    sampleCounts: {
+      pothole: 8,
+      garbage: 5,
+      streetlight: 4,
+      road_damage: 6,
+      incomplete_construction: 9,
+      resolved: 26,
+    },
+  },
+];
+
+const SAMPLE_ISSUE_MARKERS: CityHeatmapMarker[] = [
+  {
+    id: 'JC-SAMPLE-201',
+    area_id: 'AREA001',
+    area_name: 'Electronic City',
+    issue_type: 'pothole',
+    title: 'Multi-lane pothole cluster near Hosur Elevated Ramp (Sample Data)',
+    description: 'Deep surface erosion along bus bay entry slowing peak hour traffic.',
+    ai_summary: 'AI preliminary scan indicates severe asphalt cavity with exposed aggregate.',
+    status: 'Submitted',
+    priority_score: 88,
+    image_url: '/src/assets/images/pothole_sample_1795516922199.jpg',
+    latitude: 12.8452,
+    longitude: 77.6612,
+    created_at: new Date(Date.now() - 3 * 86400_000).toISOString(),
+    is_sample: true,
+    local_offset: [0, 0],
+  },
+  {
+    id: 'JC-SAMPLE-202',
+    area_id: 'AREA001',
+    area_name: 'Electronic City',
+    issue_type: 'illegal_dumping',
+    title: 'Unsegregated construction debris & waste pile (Sample Data)',
+    description: 'Mixed solid waste accumulating beside Phase 1 service lane.',
+    ai_summary: 'AI preliminary check flagged solid waste pile encroaching pedestrian curb.',
+    status: 'In Progress',
+    priority_score: 76,
+    image_url: '/src/assets/images/garbage_sample_1795516922199.jpg',
+    latitude: 12.8441,
+    longitude: 77.6588,
+    created_at: new Date(Date.now() - 12 * 86400_000).toISOString(),
+    is_sample: true,
+    local_offset: [0, 7.6],
+  },
+  {
+    id: 'JC-SAMPLE-203',
+    area_id: 'AREA006',
+    area_name: 'Whitefield Tech Hub',
+    issue_type: 'incomplete_construction',
+    title: 'Unbarricaded stormwater culvert excavation (Sample Data)',
+    description: 'Utility trench left half-finished without night warning cones.',
+    ai_summary: 'AI preliminary check detected unfinished concrete trench along carriageway edge.',
+    status: 'Under Review',
+    priority_score: 64,
+    image_url: '/src/assets/images/drainage_sample_1795516922199.jpg',
+    latitude: 12.9704,
+    longitude: 77.7511,
+    created_at: new Date(Date.now() - 6 * 86400_000).toISOString(),
+    is_sample: true,
+    local_offset: [0, 0],
+  },
+  {
+    id: 'JC-SAMPLE-204',
+    area_id: 'AREA005',
+    area_name: 'Jayanagar',
+    issue_type: 'road_damage',
+    title: 'Minor curbstone crack repaired & verified (Sample Data)',
+    description: 'Footpath paving slab leveled and cleared cleanly.',
+    ai_summary: 'AI preliminary check indicates intact paving surface with low risk.',
+    status: 'Closed',
+    priority_score: 18,
+    image_url: '/src/assets/images/pothole_sample_1795516922199.jpg',
+    latitude: 12.9301,
+    longitude: 77.5844,
+    created_at: new Date(Date.now() - 25 * 86400_000).toISOString(),
+    is_sample: true,
+    local_offset: [0, -7.8],
+  },
+];
+
+function mapReportCategoryToHeatmap(cat: IssueCategory): CityHeatmapMarker['issue_type'] {
+  if (cat === 'pothole') return 'pothole';
+  if (cat === 'garbage') return 'garbage';
+  if (cat === 'streetlight') return 'streetlight';
+  if (cat === 'drainage' || cat === 'water_leakage') return 'road_damage';
+  return 'incomplete_construction';
+}
+
+export function buildCityHeatmapSnapshot(
+  reports: CivicReport[],
+  options: {
+    categoryFilter?: HeatmapCategoryFilter;
+    timeFilter?: HeatmapTimeFilter;
+    now?: Date;
+  } = {}
+): CityHeatmapResponse {
+  const categoryFilter = options.categoryFilter || 'all';
+  const timeFilter = options.timeFilter || 'all';
+  const nowMs = (options.now || new Date()).getTime();
+
+  const timeDaysMap: Record<HeatmapTimeFilter, number | null> = {
+    '7d': 7,
+    '30d': 30,
+    '6m': 180,
+    all: null,
+  };
+  const maxDays = timeDaysMap[timeFilter];
+  const timeScaleFactor =
+    timeFilter === '7d' ? 0.28 : timeFilter === '30d' ? 0.55 : timeFilter === '6m' ? 0.85 : 1;
+
+  const filteredReports = reports.filter((r) => {
+    if (maxDays !== null) {
+      const ageDays = (nowMs - new Date(r.created_at).getTime()) / 86400_000;
+      if (ageDays > maxDays) return false;
+    }
+    if (categoryFilter === 'resolved') {
+      return r.status === 'Closed' || r.status === 'Resolved - Awaiting Verification';
+    }
+    if (categoryFilter === 'all') return true;
+    const mapped = mapReportCategoryToHeatmap(r.category);
+    if (categoryFilter === 'garbage') return mapped === 'garbage';
+    return mapped === categoryFilter;
+  });
+
+  const zones: CityZoneHeatmap[] = CITY_ZONE_BLUEPRINTS.map((bp) => {
+    const zoneReports = filteredReports.filter((r) =>
+      r.locality.toLowerCase().includes(bp.matchKey)
+    );
+    const hasLiveNonDemo = zoneReports.some((r) => !r.is_demo);
+
+    // Base counts scale with active time/category filters (never static hardcoded zone colors)
+    const rawPotholes =
+      Math.round(bp.sampleCounts.pothole * timeScaleFactor) +
+      zoneReports.filter((r) => r.category === 'pothole').length;
+    const rawGarbage =
+      Math.round(bp.sampleCounts.garbage * timeScaleFactor) +
+      zoneReports.filter((r) => r.category === 'garbage').length;
+    const rawStreetlights =
+      Math.round(bp.sampleCounts.streetlight * timeScaleFactor) +
+      zoneReports.filter((r) => r.category === 'streetlight').length;
+    const rawRoadDamage =
+      Math.round(bp.sampleCounts.road_damage * timeScaleFactor) +
+      zoneReports.filter((r) => r.category === 'drainage' || r.category === 'water_leakage').length;
+    const rawOther =
+      Math.round(bp.sampleCounts.incomplete_construction * timeScaleFactor) +
+      zoneReports.filter((r) => r.category === 'other').length;
+    const rawResolved =
+      Math.round(bp.sampleCounts.resolved * timeScaleFactor) +
+      zoneReports.filter(
+        (r) => r.status === 'Closed' || r.status === 'Resolved - Awaiting Verification'
+      ).length;
+
+    let potholes = rawPotholes;
+    let garbage = rawGarbage;
+    let streetlights = rawStreetlights;
+    let road_damage = rawRoadDamage;
+    let other_issues = rawOther;
+    let resolved = rawResolved;
+
+    if (categoryFilter === 'pothole') {
+      garbage = 0;
+      streetlights = 0;
+      road_damage = 0;
+      other_issues = 0;
+      resolved = Math.round(rawResolved * 0.35);
+    } else if (categoryFilter === 'garbage') {
+      potholes = 0;
+      streetlights = 0;
+      road_damage = 0;
+      other_issues = 0;
+      resolved = Math.round(rawResolved * 0.28);
+    } else if (categoryFilter === 'streetlight') {
+      potholes = 0;
+      garbage = 0;
+      road_damage = 0;
+      other_issues = 0;
+      resolved = Math.round(rawResolved * 0.22);
+    } else if (categoryFilter === 'road_damage') {
+      potholes = 0;
+      garbage = 0;
+      streetlights = 0;
+      other_issues = 0;
+      resolved = Math.round(rawResolved * 0.25);
+    } else if (categoryFilter === 'incomplete_construction') {
+      potholes = 0;
+      garbage = 0;
+      streetlights = 0;
+      road_damage = 0;
+      resolved = Math.round(rawResolved * 0.15);
+    }
+
+    const totalActive = potholes + garbage + streetlights + road_damage + other_issues;
+    const total_complaints =
+      categoryFilter === 'resolved' ? resolved : totalActive + Math.round(resolved * 0.45);
+    const pending = categoryFilter === 'resolved' ? 0 : Math.max(0, total_complaints - resolved);
+    const highSeverityCount =
+      zoneReports.filter((r) => r.severity === 'high' || r.severity === 'critical').length +
+      Math.round(pending * 0.28);
+
+    const { zone, healthScore } = computeDynamicZoneColor({
+      pending,
+      total_complaints,
+      highSeverityCount,
+    });
+
+    return {
+      area_id: bp.area_id,
+      area_name: bp.area_name,
+      latitude: bp.latitude,
+      longitude: bp.longitude,
+      total_complaints,
+      potholes,
+      garbage,
+      streetlights,
+      road_damage,
+      other_issues,
+      resolved: Math.min(total_complaints, resolved),
+      pending,
+      zone,
+      health_score: healthScore,
+      data_source: hasLiveNonDemo ? 'live_database' : 'sample_demo',
+      grid_center: bp.grid_center,
+      grid_size: bp.grid_size,
+    };
+  });
+
+  // Map live/seeded reports into 3D zone coordinates + sample markers for uncovered zones
+  const liveMarkers: CityHeatmapMarker[] = filteredReports.slice(0, 12).map((r, idx) => {
+    const matchedZone =
+      CITY_ZONE_BLUEPRINTS.find((bp) => r.locality.toLowerCase().includes(bp.matchKey)) ||
+      CITY_ZONE_BLUEPRINTS[idx % CITY_ZONE_BLUEPRINTS.length];
+    const slotAngles = [
+      [0, 0],
+      [0, 7.6],
+      [0, -7.6],
+      [-9.2, 0],
+    ];
+    const [ox, oz] = slotAngles[idx % slotAngles.length];
+    return {
+      id: r.id,
+      area_id: matchedZone.area_id,
+      area_name: matchedZone.area_name,
+      issue_type: mapReportCategoryToHeatmap(r.category),
+      title: r.title,
+      description: r.description,
+      ai_summary:
+        r.ai_description ||
+        r.ai_reason ||
+        `AI preliminary triage: ${CATEGORY_LABELS[r.category]} (${r.severity} severity).`,
+      status: r.status,
+      priority_score: r.priority_score,
+      image_url: r.image_url,
+      latitude: r.latitude,
+      longitude: r.longitude,
+      created_at: r.created_at,
+      is_sample: r.is_demo,
+      local_offset: [ox, oz],
+    };
+  });
+
+  const filteredSampleMarkers = SAMPLE_ISSUE_MARKERS.filter((m) => {
+    if (maxDays !== null) {
+      const ageDays = (nowMs - new Date(m.created_at).getTime()) / 86400_000;
+      if (ageDays > maxDays) return false;
+    }
+    if (categoryFilter === 'resolved') return m.status === 'Closed';
+    if (categoryFilter === 'all') return true;
+    if (categoryFilter === 'garbage') {
+      return m.issue_type === 'garbage' || m.issue_type === 'illegal_dumping';
+    }
+    return m.issue_type === categoryFilter;
+  });
+
+  const markers = [...liveMarkers, ...filteredSampleMarkers];
+
+  const totalComplaints = zones.reduce((acc, z) => acc + z.total_complaints, 0);
+  const pendingComplaints = zones.reduce((acc, z) => acc + z.pending, 0);
+  const resolvedComplaints = zones.reduce((acc, z) => acc + z.resolved, 0);
+  const criticalZones = zones.filter((z) => z.zone === 'RED').length;
+  const cityHealthScore =
+    zones.length > 0
+      ? Math.round(zones.reduce((acc, z) => acc + z.health_score, 0) / zones.length)
+      : 80;
+
+  return {
+    zones,
+    markers,
+    summary: {
+      totalComplaints,
+      pendingComplaints,
+      resolvedComplaints,
+      criticalZones,
+      cityHealthScore,
+    },
+    isSampleIncluded: zones.some((z) => z.data_source === 'sample_demo'),
+  };
+}
+
+

@@ -30,6 +30,13 @@ import {
   loadOfflineDraft,
   saveOfflineDraft,
 } from '../lib/offlineDrafts';
+import {
+  BENGALURU_LOCALITIES,
+  extractExifGps,
+  findNearestBengaluruLocality,
+  isWithinBengaluru,
+  searchBengaluruLocalities,
+} from '../lib/bengaluruLocations';
 import type {
   AIAnalysisResult,
   CivicReport,
@@ -38,6 +45,19 @@ import type {
   IssueCategory,
   IssueSeverity,
 } from '../types/civic';
+
+type PhotoSource = 'camera' | 'upload' | 'sample' | null;
+type LocationStatus =
+  | 'idle'
+  | 'detecting'
+  | 'auto_detected'
+  | 'exif_detected'
+  | 'needs_selection'
+  | 'confirmed'
+  | 'error';
+type DuplicateSuggestion = DuplicateMatch & { same_category?: boolean };
+
+const AUTO_DUPLICATE_RADIUS_METERS = 450;
 
 const SAMPLE_TEST_PHOTOS: Array<{ label: string; path: string }> = [
   { label: 'Sample Pothole', path: '/src/assets/images/issue_pothole_sample_1795516922335.jpg' },
@@ -72,10 +92,15 @@ export function ReportIssuePage() {
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState<IssueCategory>('pothole');
   const [severity, setSeverity] = useState<IssueSeverity>('medium');
-  const [latitude, setLatitude] = useState<number>(12.9784);
-  const [longitude, setLongitude] = useState<number>(77.6408);
-  const [locality, setLocality] = useState('Indiranagar Demo Sector');
+  const [latitude, setLatitude] = useState<number>(12.9716);
+  const [longitude, setLongitude] = useState<number>(77.5946);
+  const [locality, setLocality] = useState('');
   const [reportedAt, setReportedAt] = useState(() => new Date().toISOString().slice(0, 16));
+
+  const [photoSource, setPhotoSource] = useState<PhotoSource>(null);
+  const [locationStatus, setLocationStatus] = useState<LocationStatus>('idle');
+  const [locationMessage, setLocationMessage] = useState('');
+  const [locationConfirmed, setLocationConfirmed] = useState(false);
 
   const [assisting, setAssisting] = useState(false);
   const [assistantSuggestion, setAssistantSuggestion] = useState<ComplaintAssistantSuggestion | null>(null);
@@ -85,19 +110,22 @@ export function ReportIssuePage() {
   const speechSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
 
   const [locationSearch, setLocationSearch] = useState('');
+  const [searchingLocation, setSearchingLocation] = useState(false);
   const [searchResults, setSearchResults] = useState<
-    Array<{ lat: number; lng: number; display_name: string }>
+    Array<{ lat: number; lng: number; display_name: string; locality?: string; zone?: string; source?: string }>
   >([]);
-  const [mapCenter, setMapCenter] = useState<[number, number]>([12.9784, 77.6408]);
+  const [mapCenter, setMapCenter] = useState<[number, number]>([12.9716, 77.5946]);
 
   const [checkingDuplicates, setCheckingDuplicates] = useState(false);
-  const [duplicates, setDuplicates] = useState<DuplicateMatch[]>([]);
-  const [duplicateRadius, setDuplicateRadius] = useState(50);
+  const [duplicates, setDuplicates] = useState<DuplicateSuggestion[]>([]);
+  const [duplicateRadius, setDuplicateRadius] = useState(AUTO_DUPLICATE_RADIUS_METERS);
   const [duplicateChecked, setDuplicateChecked] = useState(false);
+  const [dismissedDuplicateBanner, setDismissedDuplicateBanner] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [submitFailedOffline, setSubmitFailedOffline] = useState(false);
   const [submittedReport, setSubmittedReport] = useState<CivicReport | null>(null);
+  const [supportedExistingMessage, setSupportedExistingMessage] = useState('');
   const [error, setError] = useState('');
 
   const stopCameraStream = useCallback(() => {
@@ -138,9 +166,13 @@ export function ReportIssuePage() {
         setDescription(draft.description || '');
         setCategory(draft.category || 'pothole');
         setSeverity(draft.severity || 'medium');
-        setLatitude(draft.latitude || 12.9784);
-        setLongitude(draft.longitude || 77.6408);
-        setLocality(draft.locality || 'Indiranagar Demo Sector');
+        setLatitude(draft.latitude || 12.9716);
+        setLongitude(draft.longitude || 77.5946);
+        if (draft.locality) {
+          setLocality(draft.locality);
+          setLocationConfirmed(true);
+          setLocationStatus('confirmed');
+        }
         if (draft.reportedAt) setReportedAt(draft.reportedAt);
         if (draft.imageUrl) setImageUrl(draft.imageUrl);
         if (draft.imageDataUrl) setOfflineDataUrl(draft.imageDataUrl);
@@ -222,10 +254,169 @@ export function ReportIssuePage() {
       reader.readAsDataURL(file);
     });
 
-  const processSelectedFile = async (file: File) => {
+  const compressImageForAI = (file: File, maxDim = 1024): Promise<File> =>
+    new Promise((resolve) => {
+      const objectUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+          const targetW = Math.max(1, Math.round((img.width || 1) * scale));
+          const targetH = Math.max(1, Math.round((img.height || 1) * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            URL.revokeObjectURL(objectUrl);
+            resolve(file);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          canvas.toBlob(
+            (blob) => {
+              URL.revokeObjectURL(objectUrl);
+              if (!blob) {
+                resolve(file);
+                return;
+              }
+              resolve(
+                new File([blob], file.name.replace(/\.[^.]+$/, '') + '-ai.jpg', {
+                  type: 'image/jpeg',
+                })
+              );
+            },
+            'image/jpeg',
+            0.82
+          );
+        } catch {
+          URL.revokeObjectURL(objectUrl);
+          resolve(file);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        resolve(file);
+      };
+      img.src = objectUrl;
+    });
+
+  const runAIDetection = async (target: File | string) => {
+    setAiError('');
+    setAnalyzingAI(true);
+    try {
+      const payload = typeof target === 'string' ? target : await compressImageForAI(target);
+      const aiRes = await api.analyzeImage(payload);
+      applyAIResult(aiRes.analysis);
+    } catch (aiErr: unknown) {
+      setAiError(
+        aiErr instanceof Error
+          ? aiErr.message
+          : 'AI classification unavailable. Please retry or choose the category manually.'
+      );
+    } finally {
+      setAnalyzingAI(false);
+    }
+  };
+
+  const handleSelectCoordinates = useCallback(async (lat: number, lng: number, explicitLocality?: string) => {
+    setLatitude(lat);
+    setLongitude(lng);
+    setMapCenter([lat, lng]);
+    setLocationConfirmed(true);
+    setDismissedDuplicateBanner(false);
+
+    if (explicitLocality) {
+      setLocality(explicitLocality);
+      setLocationStatus('confirmed');
+      setLocationMessage(`Selected location: ${explicitLocality}`);
+      return;
+    }
+
+    if (isWithinBengaluru(lat, lng)) {
+      const nearest = findNearestBengaluruLocality(lat, lng);
+      setLocality(`${nearest.locality.name}, ${nearest.locality.zone} Bengaluru`);
+    }
+
+    if (!navigator.onLine) {
+      setLocationStatus('confirmed');
+      return;
+    }
+    try {
+      const geo = await api.reverseGeocode(lat, lng);
+      if (geo.locality) {
+        setLocality(geo.locality);
+        setLocationMessage(`Location set: ${geo.locality}`);
+      }
+      setLocationStatus('confirmed');
+    } catch {
+      setLocationStatus('confirmed');
+    }
+  }, []);
+
+  const detectLocationAutomatically = useCallback(
+    async (reason: 'camera' | 'manual') => {
+      if (!navigator.geolocation) {
+        setLocationStatus('needs_selection');
+        setLocationMessage('GPS is unavailable on this browser. Please select your Bengaluru location below.');
+        return;
+      }
+      setLocationStatus('detecting');
+      setLocationMessage(
+        reason === 'camera'
+          ? 'Auto-detecting your live GPS location while AI analyzes the photo...'
+          : 'Detecting your current GPS location...'
+      );
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          const lat = Math.round(pos.coords.latitude * 1000000) / 1000000;
+          const lng = Math.round(pos.coords.longitude * 1000000) / 1000000;
+          setLatitude(lat);
+          setLongitude(lng);
+          setMapCenter([lat, lng]);
+          setLocationConfirmed(true);
+          setDismissedDuplicateBanner(false);
+          let resolvedLabel = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+          if (isWithinBengaluru(lat, lng)) {
+            const nearest = findNearestBengaluruLocality(lat, lng);
+            resolvedLabel = `${nearest.locality.name}, ${nearest.locality.zone} Bengaluru`;
+          }
+          try {
+            if (navigator.onLine) {
+              const geo = await api.reverseGeocode(lat, lng);
+              if (geo.locality) resolvedLabel = geo.locality;
+            }
+          } catch {
+            // Keep nearest Bengaluru label
+          }
+          setLocality(resolvedLabel);
+          setLocationStatus('auto_detected');
+          setLocationMessage(
+            isWithinBengaluru(lat, lng)
+              ? `Live GPS detected: ${resolvedLabel}`
+              : `GPS detected outside Bengaluru bounds: ${resolvedLabel}. You can adjust it below.`
+          );
+        },
+        () => {
+          setLocationStatus('needs_selection');
+          setLocationMessage(
+            'Could not access device GPS automatically. Please search or pick your Bengaluru location below.'
+          );
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+      );
+    },
+    []
+  );
+
+  const processSelectedFile = async (file: File, source: PhotoSource = 'upload') => {
     setError('');
     setAiError('');
     setAiResult(null);
+    setDuplicates([]);
+    setDuplicateChecked(false);
+    setDismissedDuplicateBanner(false);
+    setPhotoSource(source);
 
     const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
     if (!allowed.includes(file.type.toLowerCase())) {
@@ -241,6 +432,43 @@ export function ReportIssuePage() {
     setOfflineDataUrl(previewDataUrl);
     setPendingFile(file);
 
+    // Location logic:
+    // 1. Live camera click -> automatically detect GPS location
+    // 2. Uploaded file -> check EXIF GPS metadata first, else ask user for any Bengaluru location
+    if (source === 'camera') {
+      void detectLocationAutomatically('camera');
+    } else {
+      const exifGps = await extractExifGps(file);
+      if (exifGps) {
+        setLatitude(exifGps.lat);
+        setLongitude(exifGps.lng);
+        setMapCenter([exifGps.lat, exifGps.lng]);
+        setLocationConfirmed(true);
+        let label = isWithinBengaluru(exifGps.lat, exifGps.lng)
+          ? `${findNearestBengaluruLocality(exifGps.lat, exifGps.lng).locality.name}, Bengaluru`
+          : `Photo GPS (${exifGps.lat.toFixed(4)}, ${exifGps.lng.toFixed(4)})`;
+        setLocality(label);
+        setLocationStatus('exif_detected');
+        setLocationMessage(`Found photo GPS location: ${label}`);
+        if (navigator.onLine) {
+          api.reverseGeocode(exifGps.lat, exifGps.lng)
+            .then((geo) => {
+              if (geo.locality) {
+                setLocality(geo.locality);
+                setLocationMessage(`Found photo GPS location: ${geo.locality}`);
+              }
+            })
+            .catch(() => {});
+        }
+      } else {
+        setLocationConfirmed(false);
+        setLocationStatus('needs_selection');
+        setLocationMessage(
+          'Uploaded photo has no GPS tag. Please enter or pick the Bengaluru location below so we can check for existing issues.'
+        );
+      }
+    }
+
     if (!navigator.onLine) {
       setUploadProgress(100);
       setAiError(t.report.offlineNotice);
@@ -249,24 +477,22 @@ export function ReportIssuePage() {
 
     try {
       setUploadProgress(35);
-      const uploaded = await api.uploadImage(file);
-      setUploadProgress(100);
-      setImageUrl(uploaded.imageUrl);
-      setPendingFile(null);
-
       setStep(2);
-      setAnalyzingAI(true);
-      try {
-        const aiRes = await api.analyzeImage(file);
-        applyAIResult(aiRes.analysis);
-      } catch (aiErr: unknown) {
-        setAiError(
-          aiErr instanceof Error
-            ? aiErr.message
-            : 'AI classification unavailable. Please choose the category manually.'
+      const [uploadResult] = await Promise.allSettled([
+        api.uploadImage(file),
+        runAIDetection(file),
+      ]);
+      if (uploadResult.status === 'fulfilled') {
+        setUploadProgress(100);
+        setImageUrl(uploadResult.value.imageUrl);
+        setPendingFile(null);
+      } else {
+        setUploadProgress(0);
+        setError(
+          uploadResult.reason instanceof Error
+            ? uploadResult.reason.message
+            : 'Image upload failed.'
         );
-      } finally {
-        setAnalyzingAI(false);
       }
     } catch (upErr: unknown) {
       setUploadProgress(0);
@@ -274,10 +500,15 @@ export function ReportIssuePage() {
     }
   };
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    source: PhotoSource = 'upload'
+  ) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    await processSelectedFile(file);
+    await processSelectedFile(file, source);
+    // Reset input so selecting the same file again still triggers onChange
+    e.target.value = '';
   };
 
   const handleRemovePhoto = () => {
@@ -287,6 +518,10 @@ export function ReportIssuePage() {
     setAiResult(null);
     setAiError('');
     setUploadProgress(0);
+    setPhotoSource(null);
+    setDuplicates([]);
+    setDuplicateChecked(false);
+    setDismissedDuplicateBanner(false);
   };
 
   const handleOpenLiveCamera = async () => {
@@ -334,7 +569,7 @@ export function ReportIssuePage() {
     const capturedFile = new File([blob], `civic-capture-${Date.now()}.jpg`, {
       type: 'image/jpeg',
     });
-    await processSelectedFile(capturedFile);
+    await processSelectedFile(capturedFile, 'camera');
   };
 
   const handleUseSamplePhoto = async (samplePath: string) => {
@@ -345,6 +580,16 @@ export function ReportIssuePage() {
     setPendingFile(null);
     setUploadProgress(100);
     setImageUrl(samplePath);
+    setPhotoSource('sample');
+    setDuplicates([]);
+    setDuplicateChecked(false);
+    setDismissedDuplicateBanner(false);
+    // Ask user which Bengaluru location this sample photo belongs to so they can test anywhere in Bengaluru
+    setLocationConfirmed(false);
+    setLocationStatus('needs_selection');
+    setLocationMessage(
+      'Select any location in Bengaluru below (or click Detect My Location) to automatically check for existing duplicate issues.'
+    );
     setStep(2);
 
     if (!navigator.onLine) {
@@ -367,45 +612,57 @@ export function ReportIssuePage() {
     }
   };
 
-  const handleSelectCoordinates = useCallback(async (lat: number, lng: number) => {
-    setLatitude(lat);
-    setLongitude(lng);
-    if (!navigator.onLine) return;
-    try {
-      const geo = await api.reverseGeocode(lat, lng);
-      if (geo.locality) setLocality(geo.locality);
-    } catch {
-      // Keep editable locality
-    }
-  }, []);
-
   const handleBrowserGeolocation = () => {
-    if (!navigator.geolocation) {
-      setError('Browser geolocation is not supported on this device.');
+    void detectLocationAutomatically('manual');
+  };
+
+  const handleLocationInputChange = (val: string) => {
+    setLocationSearch(val);
+    const trimmed = val.trim();
+    if (trimmed.length === 0) {
+      setSearchResults([]);
       return;
     }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const lat = Math.round(pos.coords.latitude * 1000000) / 1000000;
-        const lng = Math.round(pos.coords.longitude * 1000000) / 1000000;
-        setMapCenter([lat, lng]);
-        handleSelectCoordinates(lat, lng);
-      },
-      () => {
-        setError('Unable to retrieve device location. Please click the map to pin manually.');
-      }
-    );
+    // Instant All-Bengaluru suggestions across 85+ neighborhoods (no network delay!)
+    setSearchResults(searchBengaluruLocalities(trimmed, 8));
   };
 
   const handleLocationSearch = async () => {
-    if (locationSearch.trim().length < 2) return;
+    const trimmed = locationSearch.trim();
+    if (trimmed.length < 2) return;
     setError('');
+    // Show instant Bengaluru directory hits immediately while also fetching live OSM streets/landmarks
+    const instant = searchBengaluruLocalities(trimmed, 8);
+    setSearchResults(instant);
+    if (!navigator.onLine) return;
+    setSearchingLocation(true);
     try {
-      const res = await api.searchLocation(locationSearch.trim());
-      setSearchResults(res.results);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Location search failed.');
+      const res = await api.searchLocation(trimmed);
+      if (res.results && res.results.length > 0) {
+        setSearchResults(res.results);
+      }
+    } catch {
+      // Keep instant Bengaluru matches visible
+    } finally {
+      setSearchingLocation(false);
     }
+  };
+
+  const handlePickSearchResult = async (res: {
+    lat: number;
+    lng: number;
+    display_name: string;
+    locality?: string;
+    zone?: string;
+  }) => {
+    const cleanLabel = res.locality
+      ? res.zone
+        ? `${res.locality}, ${res.zone} Bengaluru`
+        : res.locality
+      : res.display_name.split(',').slice(0, 2).join(', ').trim();
+    setLocationSearch('');
+    setSearchResults([]);
+    await handleSelectCoordinates(res.lat, res.lng, cleanLabel);
   };
 
   const handleComplaintAssistant = async () => {
@@ -456,12 +713,45 @@ export function ReportIssuePage() {
     window.speechSynthesis.speak(utter);
   };
 
-  const runDuplicateCheck = async () => {
+  // Automatically check for existing same-type issues nearby as soon as we have BOTH:
+  // (a) detected/selected issue category (and AI finished running) AND
+  // (b) a confirmed or auto-detected location anywhere in Bengaluru.
+  useEffect(() => {
+    if (submittedReport) return;
+    if (!locationConfirmed || analyzingAI) return;
+    if (!navigator.onLine) return;
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
+
+    const timer = window.setTimeout(async () => {
+      setCheckingDuplicates(true);
+      try {
+        const dupRes = await api.checkDuplicates({
+          latitude,
+          longitude,
+          category,
+          title,
+          description,
+          radiusMeters: AUTO_DUPLICATE_RADIUS_METERS,
+        });
+        setDuplicates(dupRes.duplicates);
+        setDuplicateRadius(dupRes.radiusMeters);
+        setDuplicateChecked(true);
+      } catch {
+        // Silent background check failure — user can still retry manually on Step 5
+      } finally {
+        setCheckingDuplicates(false);
+      }
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+  }, [latitude, longitude, category, locationConfirmed, analyzingAI, submittedReport]);
+
+  const runDuplicateCheck = async (advanceToStep5 = true) => {
     setError('');
     if (!navigator.onLine) {
       setDuplicates([]);
       setDuplicateChecked(true);
-      setStep(5);
+      if (advanceToStep5) setStep(5);
       return;
     }
     setCheckingDuplicates(true);
@@ -472,11 +762,12 @@ export function ReportIssuePage() {
         category,
         title,
         description,
+        radiusMeters: AUTO_DUPLICATE_RADIUS_METERS,
       });
       setDuplicates(dupRes.duplicates);
       setDuplicateRadius(dupRes.radiusMeters);
       setDuplicateChecked(true);
-      setStep(5);
+      if (advanceToStep5) setStep(5);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Unable to check nearby duplicates.');
     } finally {
@@ -539,7 +830,7 @@ export function ReportIssuePage() {
     }
   };
 
-  const handleSupportExisting = async (match: DuplicateMatch) => {
+  const handleSupportExisting = async (match: DuplicateSuggestion) => {
     setSubmitting(true);
     setError('');
     try {
@@ -548,6 +839,9 @@ export function ReportIssuePage() {
         similarity_score: match.similarity_score,
       });
       await clearOfflineDraft();
+      setSupportedExistingMessage(
+        res.message || 'Upvoted existing nearby issue — thank you for preventing a duplicate report!'
+      );
       setSubmittedReport(res.report);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to support existing report.');
@@ -566,6 +860,15 @@ export function ReportIssuePage() {
     setOfflineDataUrl('');
     setPendingFile(null);
     setAiResult(null);
+    setPhotoSource(null);
+    setLocationConfirmed(false);
+    setLocationStatus('idle');
+    setLocationMessage('');
+    setLocality('');
+    setDuplicates([]);
+    setDuplicateChecked(false);
+    setDismissedDuplicateBanner(false);
+    setSupportedExistingMessage('');
     setStep(1);
   };
 
@@ -582,7 +885,10 @@ export function ReportIssuePage() {
 
   if (submittedReport) {
     return (
-      <DashboardLayout title={t.report.successTitle} subtitle={submittedReport.locality}>
+      <DashboardLayout
+        title={supportedExistingMessage ? 'Existing Issue Upvoted (+5 Civic Points)' : t.report.successTitle}
+        subtitle={submittedReport.locality}
+      >
         <div
           data-testid="report-success-card"
           className="max-w-2xl mx-auto bg-white border border-emerald-200 rounded-2xl p-8 space-y-6"
@@ -591,12 +897,22 @@ export function ReportIssuePage() {
             <CheckCircle2 className="w-7 h-7 text-[#10B981] shrink-0" />
             <div className="space-y-1">
               <h2 className="font-display text-xl font-bold text-[#14213D]">
-                {t.report.successTitle}
+                {supportedExistingMessage ? 'Thank You for Reducing Duplicates!' : t.report.successTitle}
               </h2>
               <p className="text-sm text-slate-600">
-                {t.report.trackingId}:{' '}
-                <strong className="font-mono text-[#14213D]">{submittedReport.id}</strong>
+                {supportedExistingMessage || (
+                  <>
+                    {t.report.trackingId}:{' '}
+                    <strong className="font-mono text-[#14213D]">{submittedReport.id}</strong>
+                  </>
+                )}
               </p>
+              {supportedExistingMessage && (
+                <p className="text-xs text-emerald-700 font-medium">
+                  Report <span className="font-mono font-bold">{submittedReport.id}</span> now has{' '}
+                  <strong>{submittedReport.upvote_count} upvotes</strong>, helping authorities prioritize this area first.
+                </p>
+              )}
             </div>
           </div>
 
@@ -778,7 +1094,7 @@ export function ReportIssuePage() {
               type="file"
               accept="image/*"
               capture="environment"
-              onChange={handleFileChange}
+              onChange={(e) => handleFileChange(e, 'camera')}
               className="sr-only"
               aria-label="Capture photo with camera"
             />
@@ -786,9 +1102,12 @@ export function ReportIssuePage() {
               id="issue-photo-input"
               type="file"
               accept="image/jpeg,image/jpg,image/png,image/webp"
-              onChange={handleFileChange}
+              onChange={(e) => handleFileChange(e, 'upload')}
               className="sr-only"
             />
+            <p className="text-[11px] text-slate-500">
+              Clicking a photo with your camera <strong>automatically detects your GPS location</strong>. Uploading an existing photo asks you to pick any location across <strong>all of Bengaluru</strong> (unless the photo contains GPS tags).
+            </p>
 
             {cameraError && (
               <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
@@ -914,9 +1233,21 @@ export function ReportIssuePage() {
             )}
 
             {aiError && (
-              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
-                <p className="font-semibold">AI Detection Status: Manual Selection Ready</p>
-                <p>{aiError}</p>
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1 flex-1 min-w-[200px]">
+                  <p className="font-semibold">AI Detection Status: Manual Selection Ready</p>
+                  <p>{aiError}</p>
+                </div>
+                {(pendingFile || imageUrl) && (
+                  <button
+                    type="button"
+                    disabled={analyzingAI}
+                    onClick={() => runAIDetection(pendingFile || imageUrl)}
+                    className="px-3 py-1.5 rounded-lg bg-[#14213D] text-white font-semibold hover:bg-[#1e3159] disabled:opacity-50 shrink-0"
+                  >
+                    Retry AI Detection
+                  </button>
+                )}
               </div>
             )}
 
@@ -1005,6 +1336,242 @@ export function ReportIssuePage() {
               </div>
             </div>
 
+            {/* Inline All-Bengaluru Location Auto-Detection / Prompt */}
+            <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#14213D]">
+                  <MapPin className="w-4 h-4 text-[#10B981]" />
+                  <span>
+                    {photoSource === 'camera'
+                      ? 'Camera Photo Location (Auto-Detected)'
+                      : locationStatus === 'exif_detected'
+                        ? 'Uploaded Photo GPS Location (Detected)'
+                        : 'Select Issue Location (All Bengaluru)'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleBrowserGeolocation}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-[11px] font-semibold text-[#14213D] hover:bg-slate-100"
+                >
+                  <Crosshair className="w-3.5 h-3.5" />
+                  <span>{locationStatus === 'detecting' ? 'Detecting GPS...' : 'Use My GPS'}</span>
+                </button>
+              </div>
+
+              {locationMessage && (
+                <p
+                  className={`text-xs rounded-lg px-3 py-2 border ${
+                    locationStatus === 'needs_selection'
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : locationStatus === 'detecting'
+                        ? 'bg-sky-50 border-sky-200 text-sky-900'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  }`}
+                >
+                  {locationMessage}
+                </p>
+              )}
+
+              <div className="relative">
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={locationSearch}
+                    onChange={(e) => handleLocationInputChange(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleLocationSearch();
+                      }
+                    }}
+                    placeholder="Type any Bengaluru area, road, layout, or pincode (e.g. Hebbal, HSR, Whitefield, Malleswaram, RR Nagar)..."
+                    aria-label="Search any Bengaluru location"
+                    className="flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleLocationSearch()}
+                    disabled={searchingLocation}
+                    className="px-3 py-2 rounded-lg bg-[#14213D] text-white text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    <span>{searchingLocation ? '...' : 'Search'}</span>
+                  </button>
+                </div>
+
+                {searchResults.length > 0 && (
+                  <div className="mt-1.5 bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-44 overflow-y-auto shadow-sm">
+                    {searchResults.map((res, idx) => (
+                      <button
+                        key={`${res.lat}-${res.lng}-${idx}`}
+                        type="button"
+                        onClick={() => void handlePickSearchResult(res)}
+                        className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-emerald-50 flex items-center justify-between gap-2"
+                      >
+                        <span className="truncate">{res.display_name}</span>
+                        {res.zone && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
+                            {res.zone}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {locality && locationConfirmed && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                  <span>
+                    Active location: <strong className="text-[#14213D]">{locality}</strong>{' '}
+                    <span className="font-mono text-slate-500">
+                      ({latitude.toFixed(4)}, {longitude.toFixed(4)})
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setStep(3)}
+                    className="text-[#0284C7] font-semibold hover:underline"
+                  >
+                    Refine Pin on Map →
+                  </button>
+                </div>
+              )}
+
+              {!locationConfirmed && (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  <span className="text-[10px] font-semibold text-slate-500 self-center mr-1">
+                    Popular areas:
+                  </span>
+                  {['Indiranagar', 'Koramangala', 'MG Road', 'Jayanagar', 'Whitefield', 'Hebbal', 'HSR Layout', 'Malleswaram'].map((area) => {
+                    const match = BENGALURU_LOCALITIES.find((l) => l.name === area);
+                    if (!match) return null;
+                    return (
+                      <button
+                        key={area}
+                        type="button"
+                        onClick={() =>
+                          void handleSelectCoordinates(match.lat, match.lng, `${match.name}, ${match.zone} Bengaluru`)
+                        }
+                        className="px-2 py-0.5 rounded-full border border-slate-300 bg-white text-[10px] font-medium text-slate-700 hover:border-[#10B981] hover:text-[#14213D]"
+                      >
+                        {area}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Instant Duplicate Suggestion Banner right after AI Detection + Location! */}
+            {locationConfirmed && checkingDuplicates && (
+              <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 flex items-center gap-2.5 text-xs text-sky-900">
+                <div className="w-3.5 h-3.5 border-2 border-sky-700 border-t-transparent rounded-full animate-spin shrink-0" />
+                <span>
+                  Checking existing <strong>{t.categories[category]}</strong> reports near{' '}
+                  <strong>{locality || 'this location'}</strong> to prevent duplicates...
+                </span>
+              </div>
+            )}
+
+            {locationConfirmed && duplicateChecked && !checkingDuplicates && duplicates.length > 0 && !dismissedDuplicateBanner && (
+              <div
+                data-testid="instant-duplicate-banner"
+                className="p-4 rounded-xl bg-amber-50 border-2 border-amber-300 space-y-3"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <h3 className="text-sm font-bold text-[#14213D]">
+                        Existing {duplicates[0].same_category ? t.categories[category] : 'Similar Issue'} Already Reported Nearby!
+                      </h3>
+                      <p className="text-xs text-amber-900 mt-0.5">
+                        Upvote the existing issue below instead of uploading a duplicate. Combining votes helps authorities clearly see which area needs fixing first (+5 Civic Points).
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  {duplicates.slice(0, 3).map((match) => (
+                    <div
+                      key={match.report.id}
+                      className="bg-white border border-amber-200 rounded-xl p-3.5 flex flex-col sm:flex-row gap-3"
+                    >
+                      <ResilientImage
+                        src={match.report.image_url}
+                        alt={match.report.title}
+                        className="w-full sm:w-24 h-20 rounded-lg object-cover shrink-0"
+                      />
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                          <span className="font-mono font-semibold text-[#14213D]">{match.report.id}</span>
+                          <span>· {t.categories[match.report.category]}</span>
+                          <span className="font-mono font-semibold text-amber-800">
+                            · {match.distance_meters}m away
+                          </span>
+                          {match.same_category && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold text-[10px]">
+                              Same Issue Type
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-sm font-bold text-[#14213D] truncate">{match.report.title}</p>
+                        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                          <StatusIndicator status={match.report.status} />
+                          <span className="font-semibold text-[#14213D]">
+                            {match.report.upvote_count} upvotes
+                          </span>
+                          <span className="text-slate-500">
+                            Priority: {match.report.priority_label} ({match.report.priority_score}/100)
+                          </span>
+                        </div>
+                        <div className="pt-1.5 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => handleSupportExisting(match)}
+                            className="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-[#10B981] hover:bg-[#059669] inline-flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <ThumbsUp className="w-3.5 h-3.5" />
+                            <span>Upvote Existing Issue (+1)</span>
+                          </button>
+                          <Link
+                            to={`/report/${match.report.id}`}
+                            className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50"
+                          >
+                            View Issue
+                          </Link>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setDismissedDuplicateBanner(true)}
+                    className="text-xs font-medium text-amber-900 hover:underline"
+                  >
+                    This is a different spot/problem — continue creating new report
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {locationConfirmed && duplicateChecked && !checkingDuplicates && duplicates.length === 0 && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>
+                  No existing <strong>{t.categories[category]}</strong> report found within {duplicateRadius}m of{' '}
+                  <strong>{locality || 'this location'}</strong>. You can continue submitting a new report.
+                </span>
+              </div>
+            )}
+
             <div className="flex items-center justify-between pt-2">
               <button
                 type="button"
@@ -1031,9 +1598,14 @@ export function ReportIssuePage() {
         {step === 3 && (
           <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-lg font-bold text-[#14213D]">
-                3. Confirm Location &amp; Map Pin
-              </h2>
+              <div>
+                <h2 className="font-display text-lg font-bold text-[#14213D]">
+                  3. Confirm Location Across Bengaluru
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Search any neighborhood, layout, road, landmark, or pincode in Greater Bengaluru, or pin directly on the map.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={handleBrowserGeolocation}
@@ -1048,35 +1620,43 @@ export function ReportIssuePage() {
               <input
                 type="text"
                 value={locationSearch}
-                onChange={(e) => setLocationSearch(e.target.value)}
-                placeholder="Search locality via OpenStreetMap..."
-                aria-label="Search locality"
+                onChange={(e) => handleLocationInputChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleLocationSearch();
+                  }
+                }}
+                placeholder="Search any area in Bengaluru (e.g., Yelahanka, Bellandur, Vijayanagar, Kengeri, JP Nagar)..."
+                aria-label="Search Bengaluru locality"
                 className="flex-1 px-3 py-2 rounded-lg border border-slate-300 text-xs"
               />
               <button
                 type="button"
-                onClick={handleLocationSearch}
-                className="px-3 py-2 rounded-lg bg-[#14213D] text-white text-xs font-semibold inline-flex items-center gap-1"
+                onClick={() => void handleLocationSearch()}
+                disabled={searchingLocation}
+                className="px-3 py-2 rounded-lg bg-[#14213D] text-white text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
               >
                 <Search className="w-3.5 h-3.5" />
-                <span>Find</span>
+                <span>{searchingLocation ? 'Finding...' : 'Find'}</span>
               </button>
             </div>
 
             {searchResults.length > 0 && (
-              <div className="border border-slate-200 rounded-lg divide-y divide-slate-200 max-h-36 overflow-y-auto">
+              <div className="border border-slate-200 rounded-lg divide-y divide-slate-200 max-h-44 overflow-y-auto">
                 {searchResults.map((res, idx) => (
                   <button
-                    key={idx}
+                    key={`${res.lat}-${res.lng}-${idx}`}
                     type="button"
-                    onClick={() => {
-                      setMapCenter([res.lat, res.lng]);
-                      handleSelectCoordinates(res.lat, res.lng);
-                      setSearchResults([]);
-                    }}
-                    className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-slate-50"
+                    onClick={() => void handlePickSearchResult(res)}
+                    className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-emerald-50 flex items-center justify-between gap-2"
                   >
-                    {res.display_name}
+                    <span className="truncate">{res.display_name}</span>
+                    {res.zone && (
+                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
+                        {res.zone}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -1330,7 +1910,7 @@ export function ReportIssuePage() {
             {!duplicateChecked ? (
               <button
                 type="button"
-                onClick={runDuplicateCheck}
+                onClick={() => void runDuplicateCheck(false)}
                 className="px-4 py-2 rounded-lg bg-[#14213D] text-white text-xs font-semibold"
               >
                 Run Nearby Duplicate Check

@@ -1,0 +1,15 @@
+{
+  "packageId": "org.jantacheck.civicapp",
+  "name": "Janta Check",
+  "launcherName": "Janta Check",
+  "display": "standalone",
+  "themeColor": "#14213D",
+  "navigationColor": "#091326",
+  "backgroundColor": "#091326",
+  "enableNotifications": true,
+  "startUrl": "/",
+  "iconUrl": "/pwa-512x512.png",
+  "maskableIconUrl": "/pwa-maskable-512x512.png",
+  "fallbackType": "customtabs",
+  "orientation": "portrait"
+}

@@ -6,13 +6,14 @@ import { DashboardLayout } from '../components/DashboardLayout';
 import {
   EscalationIndicator,
   PriorityIndicator,
+  PriorityLegendBar,
   ResilientImage,
   StatusIndicator,
 } from '../components/CivicBadges';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 import { api } from '../lib/api';
-import { ALL_REPORT_STATUSES } from '../lib/civicLogic';
+import { ALL_REPORT_STATUSES, getPriorityVisualTier } from '../lib/civicLogic';
 import type { CivicReport, IssueCategory } from '../types/civic';
 
 export function ExploreIssuesPage({ mineOnly = false }: { mineOnly?: boolean }) {
@@ -148,6 +149,8 @@ export function ExploreIssuesPage({ mineOnly = false }: { mineOnly?: boolean }) 
         </div>
       )}
 
+      <PriorityLegendBar />
+
       {/* Filter Bar */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 grid md:grid-cols-12 gap-3">
         <div className="md:col-span-5 flex gap-2">
@@ -272,11 +275,18 @@ export function ExploreIssuesPage({ mineOnly = false }: { mineOnly?: boolean }) 
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {reports.map((report) => {
             const upvoted = user ? report.upvoter_ids.includes(user.id) : false;
+            const visual = getPriorityVisualTier(report.priority_label);
+            const accentBorder =
+              visual.colorName === 'red'
+                ? 'border-l-4 border-l-[#EF4444]'
+                : visual.colorName === 'yellow'
+                ? 'border-l-4 border-l-[#F59E0B]'
+                : 'border-l-4 border-l-[#10B981]';
             return (
               <Link
                 key={report.id}
                 to={`/report/${report.id}`}
-                className="bg-white border border-slate-200 rounded-xl overflow-hidden hover:border-slate-300 transition-colors flex flex-col"
+                className={`bg-white border border-slate-200 ${accentBorder} rounded-xl overflow-hidden hover:border-slate-300 transition-colors flex flex-col`}
               >
                 <div className="aspect-[4/3] bg-slate-100 overflow-hidden">
                   <ResilientImage

@@ -3,6 +3,7 @@ import path from 'path';
 import crypto from 'crypto';
 import type {
   AdminAuditLog,
+  CivicCampaign,
   CivicNotification,
   CivicReport,
   InfrastructureProject,
@@ -15,6 +16,7 @@ import {
   calculatePriorityScore,
   computeEarnedBadges,
   computeEscalationStatus,
+  formatGovernmentGrievanceText,
 } from '../lib/civicLogic';
 
 export interface StoredUser extends UserProfile {
@@ -42,6 +44,7 @@ export interface DemoDatabase {
   points_transactions: PointsTransaction[];
   duplicate_links: DuplicateLinkRecord[];
   projects: InfrastructureProject[];
+  campaigns: CivicCampaign[];
   audit_logs: AdminAuditLog[];
   settings: PlatformSettings;
   ai_stats: {
@@ -566,6 +569,51 @@ function buildSeedDatabase(): DemoDatabase {
     },
   ];
 
+  const seedCampaigns: CivicCampaign[] = [
+    {
+      id: 'CMP-DEMO-01',
+      title: 'Urgent Resurfacing & Commuter Safety on 100 Feet Road Junction',
+      target_authority: 'CPGRAMS',
+      portal_url: 'https://pgportal.gov.in/',
+      category: 'pothole',
+      locality: 'Indiranagar Demo Sector',
+      report_id: 'JC-DEMO-101',
+      description:
+        'Residents urge permanent asphalt resurfacing and reflector installation around the 100 Feet Road bus stop crater, which threatens daily two-wheeler commuters.',
+      petition_letter: '',
+      creator_id: 'demo-citizen-1',
+      creator_name: 'Ananya Deshmukh (Demo Citizen)',
+      supporter_ids: ['demo-citizen-1', 'demo-citizen-2'],
+      support_count: 2,
+      status: 'Open for Signatures',
+      is_demo: true,
+      created_at: '2026-11-18T10:00:00.000Z',
+    },
+    {
+      id: 'CMP-DEMO-02',
+      title: 'Zero-Overflow Waste Clearance Drive in Koramangala Block 4',
+      target_authority: 'Swachhata MoHUA',
+      portal_url: 'https://swachhata.mohua.gov.in/',
+      category: 'garbage',
+      locality: 'Koramangala Demo Block 4',
+      report_id: 'JC-DEMO-102',
+      description:
+        'Requesting scheduled twice-daily waste compactor clearance and covered bin replacement along 80 Feet Road pedestrian corners.',
+      petition_letter: '',
+      creator_id: 'demo-citizen-2',
+      creator_name: 'Rohan Kulkarni (Demo Citizen)',
+      supporter_ids: ['demo-citizen-2', 'demo-citizen-1'],
+      support_count: 2,
+      status: 'Open for Signatures',
+      is_demo: true,
+      created_at: '2026-11-19T14:20:00.000Z',
+    },
+  ];
+  seedCampaigns.forEach((cmp) => {
+    const linked = reports.find((r) => r.id === cmp.report_id);
+    cmp.petition_letter = formatGovernmentGrievanceText(cmp, linked);
+  });
+
   const audit_logs: AdminAuditLog[] = [
     {
       id: 'audit-1',
@@ -585,6 +633,7 @@ function buildSeedDatabase(): DemoDatabase {
     points_transactions,
     duplicate_links: [],
     projects,
+    campaigns: seedCampaigns,
     audit_logs,
     settings: {
       duplicate_radius_meters: 50,
@@ -593,7 +642,7 @@ function buildSeedDatabase(): DemoDatabase {
       verification_reopen_threshold: 2,
       target_acknowledge_hours: 24,
       target_resolve_hours: 96,
-      ai_model: 'gemini-4-hydrogen',
+      ai_model: 'gemini-3.5-flash-lite',
     },
     ai_stats: {
       total_requests: 5,
@@ -624,12 +673,15 @@ class DemoStoreManager {
             verification_reopen_threshold: parsed.settings?.verification_reopen_threshold ?? 2,
             target_acknowledge_hours: parsed.settings?.target_acknowledge_hours ?? 24,
             target_resolve_hours: parsed.settings?.target_resolve_hours ?? 96,
-            ai_model: parsed.settings?.ai_model || 'gemini-4-hydrogen',
+            ai_model: parsed.settings?.ai_model || 'gemini-3.5-flash-lite',
           };
           parsed.duplicate_links = (parsed.duplicate_links || []).map((dl) => ({
             ...dl,
             review_status: dl.review_status || 'pending',
           }));
+          if (!Array.isArray(parsed.campaigns) || parsed.campaigns.length === 0) {
+            parsed.campaigns = buildSeedDatabase().campaigns;
+          }
           return parsed;
         }
       }

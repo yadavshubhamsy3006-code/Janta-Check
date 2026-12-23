@@ -1,14 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildCityHeatmapSnapshot,
   calculatePriorityScore,
   computeCivicTrendInsights,
+  computeDynamicZoneColor,
   computeEarnedBadges,
   computeEscalationStatus,
   computeWardStatistics,
   detectPotentialDuplicates,
   evaluateCommunityVerification,
   filterNearbyReports,
+  formatGovernmentGrievanceText,
+  getPriorityVisualTier,
   haversineDistanceMeters,
   validateAIAnalysisPayload,
 } from './civicLogic';
@@ -272,3 +276,82 @@ test('computeWardStatistics and computeCivicTrendInsights derive honest data-bac
   const nearby = filterNearbyReports(sampleList, { latitude: 12.97, longitude: 77.6 }, 500);
   assert.equal(nearby.length, 2); // Closed report #3 excluded
 });
+
+test('getPriorityVisualTier maps High/Critical to Red, Medium to Yellow, Low to Green', () => {
+  assert.equal(getPriorityVisualTier('Critical').colorName, 'red');
+  assert.equal(getPriorityVisualTier('High').colorName, 'red');
+  assert.equal(getPriorityVisualTier('Medium').colorName, 'yellow');
+  assert.equal(getPriorityVisualTier('Low').colorName, 'green');
+  assert.equal(getPriorityVisualTier(78).colorName, 'red');
+  assert.equal(getPriorityVisualTier(42).colorName, 'yellow');
+  assert.equal(getPriorityVisualTier(15).colorName, 'green');
+});
+
+test('formatGovernmentGrievanceText produces copy-ready official grievance packet', () => {
+  const text = formatGovernmentGrievanceText(
+    {
+      id: 'CMP-101',
+      title: 'Resurface Indiranagar 100ft Road bus lane',
+      target_authority: 'CPGRAMS',
+      portal_url: 'https://pgportal.gov.in/',
+      category: 'pothole',
+      locality: 'Indiranagar Demo Sector',
+      report_id: 'JC-DEMO-101',
+      description: 'Deep commuter pothole requires urgent resurfacing.',
+      support_count: 14,
+      creator_name: 'Ananya Deshmukh',
+      created_at: '2026-11-20T00:00:00Z',
+    },
+    {
+      latitude: 12.9784,
+      longitude: 77.6408,
+      priority_label: 'High',
+      priority_score: 72,
+      status: 'In Progress',
+    }
+  );
+  assert.ok(text.includes('CMP-101'));
+  assert.ok(text.includes('https://pgportal.gov.in/'));
+  assert.ok(text.includes('12.97840, 77.64080'));
+  assert.ok(text.includes('Community Signatures Supporting Escalation: 14'));
+});
+
+test('computeDynamicZoneColor and buildCityHeatmapSnapshot derive dynamic RED/YELLOW/GREEN zones and support filters', () => {
+  const red = computeDynamicZoneColor({ pending: 55, total_complaints: 80, highSeverityCount: 15 });
+  assert.equal(red.zone, 'RED');
+  assert.ok(red.healthScore < 70);
+
+  const yellow = computeDynamicZoneColor({ pending: 14, total_complaints: 40, highSeverityCount: 4 });
+  assert.equal(yellow.zone, 'YELLOW');
+
+  const green = computeDynamicZoneColor({ pending: 1, total_complaints: 25, highSeverityCount: 0 });
+  assert.equal(green.zone, 'GREEN');
+  assert.ok(green.healthScore >= 80);
+
+  const now = new Date('2026-12-10T12:00:00Z');
+  const allSnapshot = buildCityHeatmapSnapshot([], { categoryFilter: 'all', timeFilter: 'all', now });
+  assert.equal(allSnapshot.zones.length, 6);
+  const eCityAll = allSnapshot.zones.find((z) => z.area_id === 'AREA001');
+  const jayanagarAll = allSnapshot.zones.find((z) => z.area_id === 'AREA005');
+  assert.equal(eCityAll?.zone, 'RED');
+  assert.equal(jayanagarAll?.zone, 'GREEN');
+  assert.equal(allSnapshot.isSampleIncluded, true);
+
+  const resolvedSnapshot = buildCityHeatmapSnapshot([], {
+    categoryFilter: 'resolved',
+    timeFilter: 'all',
+    now,
+  });
+  assert.equal(resolvedSnapshot.summary.criticalZones, 0);
+  assert.ok(resolvedSnapshot.zones.every((z) => z.pending === 0 && z.zone === 'GREEN'));
+
+  const pothole7d = buildCityHeatmapSnapshot([], {
+    categoryFilter: 'pothole',
+    timeFilter: '7d',
+    now,
+  });
+  assert.ok(pothole7d.summary.totalComplaints < allSnapshot.summary.totalComplaints);
+  assert.ok(pothole7d.zones.every((z) => z.garbage === 0 && z.streetlights === 0));
+});
+
+

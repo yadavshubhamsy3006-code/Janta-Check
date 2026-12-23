@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Cpu,
   Flag,
+  Landmark,
   MessageSquare,
   Share2,
   ThumbsDown,
@@ -20,6 +21,7 @@ import {
   StatusIndicator,
 } from '../components/CivicBadges';
 import { BeforeAfterSlider } from '../components/BeforeAfterSlider';
+import { GovCampaignBox } from '../components/GovCampaignBox';
 import { LeafletMapView } from '../components/LeafletMapView';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
@@ -39,6 +41,7 @@ export function ReportDetailPage() {
   const [commentText, setCommentText] = useState('');
   const [verifyComment, setVerifyComment] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [showCampaignBox, setShowCampaignBox] = useState(false);
 
   const loadReport = async () => {
     if (!id) return;
@@ -237,6 +240,14 @@ export function ReportDetailPage() {
                     <Share2 className="w-3.5 h-3.5" />
                     <span>Share</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCampaignBox((prev) => !prev)}
+                    className="px-3 py-2 rounded-lg text-xs font-semibold border border-[#10B981] text-[#14213D] bg-emerald-50 hover:bg-emerald-100 inline-flex items-center gap-1.5"
+                  >
+                    <Landmark className="w-3.5 h-3.5 text-[#10B981]" />
+                    <span>{showCampaignBox ? 'Hide Govt Campaign Box' : 'Send to Govt Portal'}</span>
+                  </button>
                 </div>
               </div>
               {report.escalation && report.escalation.level !== 'Resolved' && (
@@ -246,6 +257,14 @@ export function ReportDetailPage() {
               )}
             </div>
           </div>
+
+          {showCampaignBox && (
+            <GovCampaignBox
+              defaultLocality={report.locality}
+              defaultReport={report}
+              compact
+            />
+          )}
 
           {/* Interactive Before & After Visual Comparison (whenever resolution photo exists) */}
           {report.resolution_image_url && (

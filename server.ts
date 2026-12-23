@@ -5,21 +5,34 @@ import fs from 'fs';
 import crypto from 'crypto';
 import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { demoStore, hashPassword, verifyPassword } from './src/server/demoStore';
 import {
   ALL_REPORT_STATUSES,
   CATEGORY_LABELS,
+  GOVERNMENT_PORTALS,
+  buildCityHeatmapSnapshot,
   computeCivicTrendInsights,
   computeWardStatistics,
   detectPotentialDuplicates,
   evaluateCommunityVerification,
   filterNearbyReports,
+  formatGovernmentGrievanceText,
   validateAIAnalysisPayload,
 } from './src/lib/civicLogic';
+import {
+  BENGALURU_BOUNDS,
+  findNearestBengaluruLocality,
+  isWithinBengaluru,
+  searchBengaluruLocalities,
+} from './src/lib/bengaluruLocations';
 import type {
+  CivicCampaign,
   CivicReport,
+  GovernmentPortalTarget,
+  HeatmapCategoryFilter,
+  HeatmapTimeFilter,
   IssueCategory,
   IssueSeverity,
   ReportStatus,
@@ -31,7 +44,7 @@ import type {
 async function withGeminiRetry<T>(
   fn: () => Promise<T>,
   maxRetries = 1,
-  timeoutMs = 12000
+  timeoutMs = 22000
 ): Promise<T> {
   let lastErr: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
@@ -48,26 +61,61 @@ async function withGeminiRetry<T>(
       const isQuotaExhausted = /RESOURCE_EXHAUSTED|QuotaFailure|GenerateRequestsPerDay|exceeded your current quota/i.test(
         msg
       );
-      const isTransient = !isQuotaExhausted && /503|UNAVAILABLE|high demand|ECONNRESET/i.test(msg);
+      const isTransient =
+        !isQuotaExhausted && /503|UNAVAILABLE|high demand|ECONNRESET|timed out|429/i.test(msg);
       if (!isTransient || attempt === maxRetries) {
         throw err;
       }
-      await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+      await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
     }
   }
   throw lastErr;
 }
 
+function parseModelJson(rawText: string): unknown {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) return {};
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    throw new Error('AI returned an unreadable JSON payload.');
+  }
+}
+
+function normalizeImageMime(rawMime: string | undefined, filePath?: string): string {
+  const lower = (rawMime || '').toLowerCase().trim();
+  if (lower === 'image/jpg' || lower === 'image/jpeg') return 'image/jpeg';
+  if (lower === 'image/png') return 'image/png';
+  if (lower === 'image/webp') return 'image/webp';
+  if (filePath) {
+    if (/\.png$/i.test(filePath)) return 'image/png';
+    if (/\.webp$/i.test(filePath)) return 'image/webp';
+  }
+  return 'image/jpeg';
+}
+
 function formatGeminiError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
+  if (/API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
+    return 'Gemini AI API key is invalid or unauthorized. Please check Settings > Secrets.';
+  }
   if (/RESOURCE_EXHAUSTED|QuotaFailure|GenerateRequestsPerDay|exceeded your current quota/i.test(msg)) {
-    return 'Gemini AI daily quota limit reached on the server key. You can select the category and severity manually.';
+    return 'Gemini AI quota limit reached on the server key. You can select the category and severity manually.';
   }
   if (/timed out/i.test(msg)) {
-    return 'Gemini AI analysis timed out. Please choose the category manually.';
+    return 'Gemini AI analysis timed out. Please retry detection or choose the category manually.';
   }
   if (/503|UNAVAILABLE|high demand/i.test(msg)) {
-    return 'Gemini AI service is temporarily busy. Please choose the category manually.';
+    return 'Gemini AI service is temporarily busy. Please retry in a moment or choose the category manually.';
   }
   return 'AI service is temporarily unavailable. You can still complete and submit your report manually.';
 }
@@ -539,7 +587,7 @@ async function startServer() {
 
         if (req.file) {
           base64Data = req.file.buffer.toString('base64');
-          mimeType = req.file.mimetype;
+          mimeType = normalizeImageMime(req.file.mimetype, req.file.originalname);
         } else if (typeof req.body?.sampleImagePath === 'string') {
           const requestedPath = req.body.sampleImagePath;
           if (!requestedPath.startsWith('/src/assets/images/') && !requestedPath.startsWith('/uploads/')) {
@@ -554,85 +602,112 @@ async function startServer() {
             return res.status(404).json({ error: 'Referenced image file not found.' });
           }
           base64Data = fs.readFileSync(absPath).toString('base64');
-          mimeType = absPath.endsWith('.png') ? 'image/png' : 'image/jpeg';
+          mimeType = normalizeImageMime(undefined, absPath);
         } else {
           return res.status(400).json({ error: 'Provide an image file to analyze.' });
         }
 
-        try {
-          const response = await withGeminiRetry(() =>
-            aiClient.models.generateContent({
-              model: db.settings.ai_model || 'gemini-4-hydrogen',
-              contents: {
-                parts: [
+        const promptText =
+          'Analyze this civic infrastructure photograph for Janta Check. ' +
+          'Identify which of the 6 civic problem categories it matches: ' +
+          'pothole (potholes & damaged roads), garbage (garbage accumulation / overflowing waste), ' +
+          'streetlight (damaged or broken streetlights), water_leakage (leaking water pipes or mains), ' +
+          'drainage (clogged drains, overflowing sewers, sanitation flooding), or other. ' +
+          'Provide a short clear suggested_title (5-10 words), factual description, severity (low, medium, high, critical), confidence (0..1), and reason. ' +
+          'If the image is blurry, unrelated to public infrastructure, or unclear, set unclear=true. ' +
+          'Return concise objective JSON only.';
+
+        const analysisSchema = {
+          type: 'object',
+          properties: {
+            category: {
+              type: 'string',
+              description:
+                'One of: pothole, garbage, streetlight, water_leakage, drainage, other',
+            },
+            suggested_title: {
+              type: 'string',
+              description: 'Concise 5-10 word issue headline suitable for the report title.',
+            },
+            description: {
+              type: 'string',
+              description: 'Short factual description of the visible infrastructure issue.',
+            },
+            severity: {
+              type: 'string',
+              description: 'One of: low, medium, high, critical',
+            },
+            confidence: {
+              type: 'number',
+              description: 'Confidence score between 0 and 1.',
+            },
+            reason: {
+              type: 'string',
+              description: 'Visual justification explaining the classification.',
+            },
+            unclear: {
+              type: 'boolean',
+              description: 'True if the photo is too unclear or unrelated to classify reliably.',
+            },
+          },
+          required: ['category', 'suggested_title', 'description', 'severity', 'reason'],
+        };
+
+        const runVisionModel = (model: string, thinkingLevel: 'minimal' | 'low') =>
+          withGeminiRetry(
+            () =>
+              aiClient.interactions.create({
+                model,
+                input: [
                   {
-                    inlineData: {
-                      mimeType,
-                      data: base64Data,
-                    },
+                    type: 'image',
+                    mime_type: mimeType,
+                    data: base64Data,
                   },
                   {
-                    text:
-                      'Analyze this civic infrastructure photograph for Janta Check. ' +
-                      'Identify which of the 6 civic problem categories it matches: ' +
-                      'pothole (potholes & damaged roads), garbage (garbage accumulation / overflowing waste), ' +
-                      'streetlight (damaged or broken streetlights), water_leakage (leaking water pipes or mains), ' +
-                      'drainage (clogged drains, overflowing sewers, sanitation flooding), or other. ' +
-                      'Provide a short clear suggested_title (5-10 words), factual description, severity (low, medium, high, critical), confidence (0..1), and reason. ' +
-                      'If the image is blurry, unrelated to public infrastructure, or unclear, set unclear=true. ' +
-                      'Return concise objective JSON only.',
+                    type: 'text',
+                    text: promptText,
                   },
                 ],
-              },
-              config: {
-                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-                responseMimeType: 'application/json',
-                responseSchema: {
-                  type: Type.OBJECT,
-                  properties: {
-                    category: {
-                      type: Type.STRING,
-                      description:
-                        'One of: pothole, garbage, streetlight, water_leakage, drainage, other',
-                    },
-                    suggested_title: {
-                      type: Type.STRING,
-                      description: 'Concise 5-10 word issue headline suitable for the report title.',
-                    },
-                    description: {
-                      type: Type.STRING,
-                      description: 'Short factual description of the visible infrastructure issue.',
-                    },
-                    severity: {
-                      type: Type.STRING,
-                      description: 'One of: low, medium, high, critical',
-                    },
-                    confidence: {
-                      type: Type.NUMBER,
-                      description: 'Confidence score between 0 and 1.',
-                    },
-                    reason: {
-                      type: Type.STRING,
-                      description: 'Visual justification explaining the classification.',
-                    },
-                    unclear: {
-                      type: Type.BOOLEAN,
-                      description: 'True if the photo is too unclear or unrelated to classify reliably.',
-                    },
-                  },
-                  required: ['category', 'suggested_title', 'description', 'severity', 'reason'],
+                generation_config: {
+                  thinking_level: thinkingLevel,
                 },
-              },
-            })
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema: analysisSchema,
+                },
+                store: false,
+              }),
+            1,
+            20000
           );
 
-          const rawText = (response.text ?? '{}').trim();
-          const parsed = JSON.parse(rawText);
+        try {
+          const primaryModel = 'gemini-3.5-flash-lite';
+          let interaction;
+          try {
+            interaction = await runVisionModel(primaryModel, 'minimal');
+          } catch (primaryErr: unknown) {
+            const pMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+            if (/API_KEY_INVALID|PERMISSION_DENIED/i.test(pMsg)) {
+              throw primaryErr;
+            }
+            console.warn(
+              `[AI Analyze] Primary model (${primaryModel}) failed, retrying with gemini-4-hydrogen:`,
+              pMsg
+            );
+            interaction = await runVisionModel('gemini-4-hydrogen', 'low');
+          }
+
+          const rawText = (interaction.output_text ?? '{}').trim();
+          const parsed = parseModelJson(rawText);
           const validated = validateAIAnalysisPayload(parsed);
           db.ai_stats.successful_classifications += 1;
           demoStore.save();
           return res.json({ analysis: validated });
         } catch (aiErr: unknown) {
+          console.error('[AI Analyze] Classification failed:', aiErr);
           db.ai_stats.manual_fallbacks += 1;
           demoStore.save();
           return res.status(502).json({
@@ -671,46 +746,49 @@ async function startServer() {
     };
 
     try {
-      const response = await withGeminiRetry(() =>
-        aiClient.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: [
+      const interaction = await withGeminiRetry(() =>
+        aiClient.interactions.create({
+          model: 'gemini-3.5-flash-lite',
+          input:
             `You are a civic complaint writing assistant for Janta Check. ` +
-              `Improve the grammar, clarity, and structure of the citizen's draft in ${langNames[targetLang]}. ` +
-              `STRICT GROUNDING RULES: Never invent measurements, dates, street numbers, ward names, or landmarks that are not in the citizen's input. ` +
-              `If helpful details are missing (e.g. nearby landmark, duration, or pedestrian/traffic impact), list them only as short questions/prompts inside suggested_additions.\n` +
-              `Category: ${String(category || 'other')}\n` +
-              `Locality provided by user: ${String(locality || 'Not specified')}\n` +
-              `Draft Title: ${cleanTitle || '(none)'}\n` +
-              `Draft Description: ${cleanDesc || '(none)'}`,
-          ],
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
+            `Improve the grammar, clarity, and structure of the citizen's draft in ${langNames[targetLang]}. ` +
+            `STRICT GROUNDING RULES: Never invent measurements, dates, street numbers, ward names, or landmarks that are not in the citizen's input. ` +
+            `If helpful details are missing (e.g. nearby landmark, duration, or pedestrian/traffic impact), list them only as short questions/prompts inside suggested_additions.\n` +
+            `Category: ${String(category || 'other')}\n` +
+            `Locality provided by user: ${String(locality || 'Not specified')}\n` +
+            `Draft Title: ${cleanTitle || '(none)'}\n` +
+            `Draft Description: ${cleanDesc || '(none)'}`,
+          generation_config: {
+            thinking_level: 'minimal',
+          },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
               properties: {
                 improved_title: {
-                  type: Type.STRING,
+                  type: 'string',
                   description: 'Clear 5-12 word civic complaint headline.',
                 },
                 improved_description: {
-                  type: Type.STRING,
+                  type: 'string',
                   description: 'Polite, factual, well-structured complaint description preserving only user-stated facts.',
                 },
                 suggested_additions: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
+                  type: 'array',
+                  items: { type: 'string' },
                   description: 'Up to 3 short optional prompts reminding the citizen what helpful details they might add manually.',
                 },
               },
               required: ['improved_title', 'improved_description', 'suggested_additions'],
             },
           },
+          store: false,
         })
       );
 
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+      const parsed = parseModelJson((interaction.output_text ?? '{}').trim()) as {
         improved_title?: string;
         improved_description?: string;
         suggested_additions?: string[];
@@ -734,9 +812,9 @@ async function startServer() {
   });
 
   // -------------------------------------------------------
-  // Nominatim Geocoding Proxy (Rate-Limited & Cached)
+  // Nominatim Geocoding Proxy (All-Bengaluru Enhanced + Rate-Limited & Cached)
   // -------------------------------------------------------
-  app.get('/api/geocode/reverse', rateLimit(20, 60_000), async (req, res) => {
+  app.get('/api/geocode/reverse', rateLimit(30, 60_000), async (req, res) => {
     const lat = Number(req.query.lat);
     const lng = Number(req.query.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
@@ -748,11 +826,20 @@ async function startServer() {
       return res.json(cached.data);
     }
 
+    const inBengaluru = isWithinBengaluru(lat, lng);
+    const nearest = inBengaluru ? findNearestBengaluruLocality(lat, lng) : null;
+    const localFallbackName = nearest
+      ? `${nearest.locality.name}, ${nearest.locality.zone} Bengaluru`
+      : `Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+
     const now = Date.now();
     if (now - lastNominatimCall < 1000) {
       return res.json({
-        locality: `Zone (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
-        display_name: `Coordinates ${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+        locality: localFallbackName,
+        display_name: nearest
+          ? `${nearest.locality.name}, ${nearest.locality.zone} Bengaluru (${lat.toFixed(5)}, ${lng.toFixed(5)})`
+          : `Coordinates ${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+        inBengaluru,
         throttled: true,
       });
     }
@@ -771,49 +858,75 @@ async function startServer() {
         address?: Record<string, string>;
       };
       const addr = json.address || {};
-      const locality =
-        addr.suburb ||
+      const area =
         addr.neighbourhood ||
+        addr.suburb ||
+        addr.quarter ||
+        addr.residential ||
         addr.city_district ||
         addr.town ||
+        nearest?.locality.name ||
         addr.city ||
-        'Urban Sector';
+        'Bengaluru';
+      const road = addr.road || '';
+      const locality =
+        road && area && !area.toLowerCase().includes(road.toLowerCase())
+          ? `${road}, ${area}`
+          : area;
       const payload = {
         locality,
         display_name: json.display_name || locality,
+        inBengaluru,
       };
       geocodeCache.set(cacheKey, { data: payload, expiresAt: Date.now() + 1000 * 60 * 30 });
       return res.json(payload);
     } catch {
       return res.json({
-        locality: `Sector (${lat.toFixed(3)}, ${lng.toFixed(3)})`,
-        display_name: `Coordinates ${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+        locality: localFallbackName,
+        display_name: nearest
+          ? `${nearest.locality.name}, ${nearest.locality.zone} Bengaluru (${lat.toFixed(5)}, ${lng.toFixed(5)})`
+          : `Coordinates ${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+        inBengaluru,
         fallback: true,
       });
     }
   });
 
-  app.get('/api/geocode/search', rateLimit(15, 60_000), async (req, res) => {
+  app.get('/api/geocode/search', rateLimit(30, 60_000), async (req, res) => {
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     if (q.length < 2) {
       return res.status(400).json({ error: 'Search query must be at least 2 characters.' });
     }
-    const cacheKey = `search:${q.toLowerCase()}`;
+    const cacheKey = `search:blr:${q.toLowerCase()}`;
     const cached = geocodeCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return res.json(cached.data);
     }
 
+    // Instant All-Bengaluru directory matches (85+ wards & areas across Central, East, South, North, West)
+    const localMatches = searchBengaluruLocalities(q, 8).map((item) => ({
+      lat: item.lat,
+      lng: item.lng,
+      display_name: item.display_name,
+      locality: item.locality,
+      zone: item.zone,
+      source: 'local_bengaluru' as const,
+    }));
+
     const now = Date.now();
     if (now - lastNominatimCall < 1000) {
-      return res.status(429).json({ error: 'Geocoding rate limit active. Try again in 1 second.' });
+      // Never fail if we already have instant Bengaluru matches
+      return res.json({ results: localMatches, throttled: true });
     }
     lastNominatimCall = now;
 
     try {
-      const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=${encodeURIComponent(
-        q
-      )}`;
+      const hasCityHint = /bengaluru|bangalore|karnataka/i.test(q);
+      const nominatimQuery = hasCityHint ? q : `${q}, Bengaluru, Karnataka, India`;
+      const viewbox = `${BENGALURU_BOUNDS.minLng},${BENGALURU_BOUNDS.maxLat},${BENGALURU_BOUNDS.maxLng},${BENGALURU_BOUNDS.minLat}`;
+      const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&countrycodes=in&viewbox=${encodeURIComponent(
+        viewbox
+      )}&bounded=0&q=${encodeURIComponent(nominatimQuery)}`;
       const resp = await fetch(url, {
         headers: { 'User-Agent': 'JantaCheckCivicApp/1.0 (civic-student-project)' },
       });
@@ -822,17 +935,45 @@ async function startServer() {
         lat: string;
         lon: string;
         display_name: string;
+        name?: string;
       }>;
-      const results = json.map((item) => ({
-        lat: Number(item.lat),
-        lng: Number(item.lon),
-        display_name: item.display_name,
-      }));
-      const payload = { results };
+
+      const remoteResults = json
+        .map((item) => ({
+          lat: Number(item.lat),
+          lng: Number(item.lon),
+          display_name: item.display_name,
+          locality: item.name || item.display_name.split(',')[0].trim(),
+          source: 'osm' as const,
+        }))
+        // Prefer Bengaluru metropolitan matches first
+        .sort((a, b) => Number(isWithinBengaluru(b.lat, b.lng)) - Number(isWithinBengaluru(a.lat, a.lng)));
+
+      // Merge local Bengaluru directory + live OSM street/landmark results without near-duplicates
+      const merged: Array<{
+        lat: number;
+        lng: number;
+        display_name: string;
+        locality?: string;
+        zone?: string;
+        source?: string;
+      }> = [...localMatches];
+
+      for (const rem of remoteResults) {
+        if (!Number.isFinite(rem.lat) || !Number.isFinite(rem.lng)) continue;
+        const alreadyClose = merged.some(
+          (m) => Math.abs(m.lat - rem.lat) < 0.0018 && Math.abs(m.lng - rem.lng) < 0.0018
+        );
+        if (!alreadyClose) {
+          merged.push(rem);
+        }
+      }
+
+      const payload = { results: merged.slice(0, 12) };
       geocodeCache.set(cacheKey, { data: payload, expiresAt: Date.now() + 1000 * 60 * 30 });
       return res.json(payload);
     } catch {
-      return res.status(502).json({ error: 'Location search unavailable right now.' });
+      return res.json({ results: localMatches, fallback: true });
     }
   });
 
@@ -864,6 +1005,10 @@ async function startServer() {
     }
     if (typeof userId === 'string' && userId.trim()) {
       items = items.filter((r) => r.user_id === userId);
+    }
+    if (typeof req.query.upvotedBy === 'string' && req.query.upvotedBy.trim()) {
+      const upvoter = req.query.upvotedBy.trim();
+      items = items.filter((r) => r.upvoter_ids.includes(upvoter));
     }
     if (typeof officerId === 'string' && officerId.trim()) {
       items = items.filter((r) => r.assigned_officer_id === officerId);
@@ -923,7 +1068,7 @@ async function startServer() {
   });
 
   app.post('/api/reports/check-duplicates', requireAuth, (req: AuthedRequest, res) => {
-    const { latitude, longitude, category, title, description } = req.body || {};
+    const { latitude, longitude, category, title, description, radiusMeters } = req.body || {};
     const lat = Number(latitude);
     const lng = Number(longitude);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
@@ -931,24 +1076,41 @@ async function startServer() {
     }
 
     const db = demoStore.getDb();
+    const cleanCategory = (category || 'other') as IssueCategory;
+    const requestedRadius = Number(radiusMeters);
+    const effectiveRadius =
+      Number.isFinite(requestedRadius) && requestedRadius >= 25
+        ? Math.min(1000, Math.round(requestedRadius))
+        : db.settings.duplicate_radius_meters;
+
     const matches = detectPotentialDuplicates(
       {
         latitude: lat,
         longitude: lng,
-        category: (category || 'other') as IssueCategory,
+        category: cleanCategory,
         title: String(title || ''),
         description: String(description || ''),
       },
       db.reports,
       {
-        radiusMeters: db.settings.duplicate_radius_meters,
+        radiusMeters: effectiveRadius,
         similarityThreshold: db.settings.duplicate_similarity_threshold,
       }
-    );
+    )
+      .map((match) => ({
+        ...match,
+        same_category: match.report.category === cleanCategory,
+      }))
+      // Prioritize exact same issue type first, then closest spot, then highest community support
+      .sort((a, b) => {
+        if (a.same_category !== b.same_category) return a.same_category ? -1 : 1;
+        if (a.distance_meters !== b.distance_meters) return a.distance_meters - b.distance_meters;
+        return b.report.upvote_count - a.report.upvote_count;
+      });
 
     return res.json({
-      duplicates: matches.slice(0, 5),
-      radiusMeters: db.settings.duplicate_radius_meters,
+      duplicates: matches.slice(0, 6),
+      radiusMeters: effectiveRadius,
     });
   });
 
@@ -1097,9 +1259,11 @@ async function startServer() {
     if (!report) return res.status(404).json({ error: 'Existing report not found.' });
 
     const { distance_meters, similarity_score } = req.body || {};
-    if (!report.upvoter_ids.includes(req.user!.id)) {
+    const alreadySupported = report.upvoter_ids.includes(req.user!.id);
+    if (!alreadySupported) {
       report.upvoter_ids.push(req.user!.id);
-      report.upvote_count = report.upvoter_ids.length;
+      // Preserve seeded baseline vote totals instead of dropping upvote_count down to upvoter_ids.length
+      report.upvote_count = Math.max(report.upvoter_ids.length, (report.upvote_count || 0) + 1);
     }
     if (!report.follower_ids.includes(req.user!.id)) {
       report.follower_ids.push(req.user!.id);
@@ -1127,7 +1291,13 @@ async function startServer() {
     });
 
     demoStore.save();
-    return res.json({ report, message: 'Supported existing nearby report.' });
+    return res.json({
+      report,
+      alreadySupported,
+      message: alreadySupported
+        ? 'You already upvoted this issue — duplicate report count updated to boost urgency.'
+        : 'Upvoted existing nearby issue and boosted its repair priority!',
+    });
   });
 
   app.post('/api/reports/:id/vote', requireAuth, (req: AuthedRequest, res) => {
@@ -1139,9 +1309,11 @@ async function startServer() {
     let voted = false;
     if (idx >= 0) {
       report.upvoter_ids.splice(idx, 1);
+      report.upvote_count = Math.max(report.upvoter_ids.length, (report.upvote_count || 1) - 1);
       voted = false;
     } else {
       report.upvoter_ids.push(req.user!.id);
+      report.upvote_count = Math.max(report.upvoter_ids.length, (report.upvote_count || 0) + 1);
       voted = true;
       demoStore.awardPoints({
         userId: req.user!.id,
@@ -1151,7 +1323,6 @@ async function startServer() {
         dedupKey: `support:${report.id}:${req.user!.id}`,
       });
     }
-    report.upvote_count = report.upvoter_ids.length;
     demoStore.recalculateReportPriority(report);
     demoStore.save();
     return res.json({ report, voted });
@@ -1544,6 +1715,53 @@ async function startServer() {
     });
   });
 
+  app.get('/api/city-heatmap', (req, res) => {
+    const db = demoStore.getDb();
+    const rawCategory = typeof req.query.category === 'string' ? req.query.category : 'all';
+    const rawTimeRange = typeof req.query.timeRange === 'string' ? req.query.timeRange : 'all';
+
+    const validCategories: HeatmapCategoryFilter[] = [
+      'all',
+      'pothole',
+      'garbage',
+      'streetlight',
+      'road_damage',
+      'incomplete_construction',
+      'resolved',
+    ];
+    const validTimes: HeatmapTimeFilter[] = ['7d', '30d', '6m', 'all'];
+
+    const categoryFilter: HeatmapCategoryFilter = validCategories.includes(
+      rawCategory as HeatmapCategoryFilter
+    )
+      ? (rawCategory as HeatmapCategoryFilter)
+      : 'all';
+    const timeFilter: HeatmapTimeFilter = validTimes.includes(rawTimeRange as HeatmapTimeFilter)
+      ? (rawTimeRange as HeatmapTimeFilter)
+      : 'all';
+
+    const snapshot = buildCityHeatmapSnapshot(db.reports, {
+      categoryFilter,
+      timeFilter,
+    });
+    return res.json(snapshot);
+  });
+
+  app.get('/api/app-package-status', (_req, res) => {
+    const localApkPath = path.resolve(process.cwd(), 'public/downloads/janta-check.apk');
+    const hasLocalApk = fs.existsSync(localApkPath);
+    const configuredUrl = process.env.ANDROID_APK_URL?.trim() || '';
+    const apkUrl = hasLocalApk ? '/downloads/janta-check.apk' : configuredUrl || null;
+    return res.json({
+      apkAvailable: Boolean(apkUrl),
+      apkDownloadUrl: apkUrl,
+      packageId: 'org.jantacheck.civicapp',
+      manifestUrl: '/manifest.webmanifest',
+      twaManifestUrl: '/twa-manifest.json',
+      pwaReady: true,
+    });
+  });
+
   app.get('/api/leaderboard', (_req, res) => {
     const db = demoStore.getDb();
     const citizens = db.users
@@ -1564,6 +1782,117 @@ async function startServer() {
       externalApiConnected: false,
       note: 'Open Government Data India automated sync is optional; administrator-verified records and demonstration records are displayed transparently.',
     });
+  });
+
+  // -------------------------------------------------------
+  // Civic Campaigns & Government Grievance Dispatch Box
+  // -------------------------------------------------------
+  app.get('/api/campaigns', (req, res) => {
+    const db = demoStore.getDb();
+    let list = [...(db.campaigns || [])];
+    const { locality, reportId } = req.query;
+    if (typeof locality === 'string' && locality.trim() && locality !== 'all') {
+      list = list.filter((c) => c.locality.toLowerCase().includes(locality.trim().toLowerCase()));
+    }
+    if (typeof reportId === 'string' && reportId.trim()) {
+      list = list.filter((c) => c.report_id === reportId.trim());
+    }
+    return res.json({ campaigns: list });
+  });
+
+  app.post('/api/campaigns', requireAuth, rateLimit(15, 60_000), (req: AuthedRequest, res) => {
+    const { title, target_authority, category, locality, report_id, description } = req.body || {};
+    if (typeof title !== 'string' || title.trim().length < 5) {
+      return res.status(400).json({ error: 'Campaign title must be at least 5 characters.' });
+    }
+    if (typeof description !== 'string' || description.trim().length < 15) {
+      return res.status(400).json({ error: 'Please describe the grievance in at least 15 characters.' });
+    }
+    const cleanTarget: GovernmentPortalTarget =
+      target_authority === 'Swachhata MoHUA' || target_authority === 'State Municipal Portal'
+        ? target_authority
+        : 'CPGRAMS';
+    const validCategories = Object.keys(CATEGORY_LABELS);
+    const cleanCategory: IssueCategory = validCategories.includes(category) ? category : 'other';
+    const cleanLocality =
+      typeof locality === 'string' && locality.trim()
+        ? locality.trim().slice(0, 100)
+        : req.user!.locality || 'Central Ward';
+
+    const db = demoStore.getDb();
+    const linkedReport =
+      typeof report_id === 'string' && report_id.trim()
+        ? db.reports.find((r) => r.id === report_id.trim())
+        : undefined;
+
+    const now = new Date().toISOString();
+    const campaign: CivicCampaign = {
+      id: `CMP-${Math.floor(1000 + Math.random() * 9000)}`,
+      title: title.trim().slice(0, 140),
+      target_authority: cleanTarget,
+      portal_url: GOVERNMENT_PORTALS[cleanTarget].portalUrl,
+      category: cleanCategory,
+      locality: cleanLocality,
+      report_id: linkedReport?.id,
+      description: description.trim().slice(0, 1200),
+      petition_letter: '',
+      creator_id: req.user!.id,
+      creator_name: req.user!.full_name,
+      supporter_ids: [req.user!.id],
+      support_count: 1,
+      status: 'Open for Signatures',
+      is_demo: !isSupabaseConfigured,
+      created_at: now,
+    };
+    campaign.petition_letter = formatGovernmentGrievanceText(campaign, linkedReport);
+
+    db.campaigns = db.campaigns || [];
+    db.campaigns.unshift(campaign);
+
+    demoStore.awardPoints({
+      userId: req.user!.id,
+      reportId: linkedReport?.id,
+      actionType: 'Launched civic campaign',
+      points: 10,
+      dedupKey: `campaign_create:${campaign.id}:${req.user!.id}`,
+    });
+
+    demoStore.save();
+    return res.status(201).json({ campaign });
+  });
+
+  app.post('/api/campaigns/:id/sign', requireAuth, (req: AuthedRequest, res) => {
+    const db = demoStore.getDb();
+    const campaign = (db.campaigns || []).find((c) => c.id === req.params.id);
+    if (!campaign) return res.status(404).json({ error: 'Campaign not found.' });
+
+    const idx = campaign.supporter_ids.indexOf(req.user!.id);
+    let signed = false;
+    if (idx >= 0) {
+      campaign.supporter_ids.splice(idx, 1);
+      signed = false;
+    } else {
+      campaign.supporter_ids.push(req.user!.id);
+      signed = true;
+      demoStore.awardPoints({
+        userId: req.user!.id,
+        reportId: campaign.report_id,
+        actionType: 'Signed civic grievance campaign',
+        points: 5,
+        dedupKey: `campaign_sign:${campaign.id}:${req.user!.id}`,
+      });
+    }
+    campaign.support_count = campaign.supporter_ids.length;
+    campaign.status =
+      campaign.support_count >= 5 ? 'Ready for Official Filing' : 'Open for Signatures';
+
+    const linkedReport = campaign.report_id
+      ? db.reports.find((r) => r.id === campaign.report_id)
+      : undefined;
+    campaign.petition_letter = formatGovernmentGrievanceText(campaign, linkedReport);
+
+    demoStore.save();
+    return res.json({ campaign, signed });
   });
 
   // -------------------------------------------------------
@@ -1816,8 +2145,32 @@ async function startServer() {
   // -------------------------------------------------------
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
+    });
+    // Vite 8 client still calls transport.connect() even when hmr/ws are false in middlewareMode.
+    // Skip the WebSocket connect call in dev preview while preserving updateStyle/removeStyle exports.
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result) return next();
+        const patched = result.code
+          .replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '/* HMR WebSocket disabled in middlewareMode */'
+          )
+          .replace(
+            'else throw new SendBeforeConnectError("send was called before connect");',
+            'else return;'
+          )
+          .replace(
+            'else throw new SendBeforeConnectError("invoke was called before connect");',
+            'else return;'
+          );
+        res.type('application/javascript').send(patched);
+      } catch (err) {
+        next(err);
+      }
     });
     app.use(vite.middlewares);
   } else {

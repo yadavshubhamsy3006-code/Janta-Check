@@ -39,12 +39,24 @@ export function RegisterPage() {
       <PublicNavbar />
       <div className="max-w-lg mx-auto px-4 sm:px-6 py-12">
         <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+          <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 border border-slate-200">
+            <Link
+              to="/login"
+              className="text-center py-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-[#14213D] transition-colors"
+            >
+              Sign In
+            </Link>
+            <span className="text-center py-2 rounded-lg text-xs font-semibold bg-white text-[#14213D] shadow-sm">
+              Create Account
+            </span>
+          </div>
+
           <div>
             <h1 className="font-display text-2xl font-bold text-[#14213D]">
               Create Citizen Account
             </h1>
             <p className="mt-1 text-sm text-slate-600">
-              Join Janta Check to report infrastructure issues, vote on priorities, and verify neighborhood fixes.
+              Open your personal civic dashboard to track problems you report, issues you upvote, and Red/Yellow/Green priority alerts in your area.
             </p>
           </div>
 
@@ -89,7 +101,7 @@ export function RegisterPage() {
 
             <div>
               <label htmlFor="reg-locality" className="block text-sm font-medium text-slate-700 mb-1">
-                Primary Locality / Ward
+                Primary Area / Locality / Ward
               </label>
               <input
                 id="reg-locality"
@@ -99,6 +111,27 @@ export function RegisterPage() {
                 onChange={(e) => setLocality(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
               />
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {[
+                  'Indiranagar Demo Sector',
+                  'Koramangala Demo Block 4',
+                  'MG Road Demo Zone',
+                  'Jayanagar Demo Block 4',
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setLocality(preset)}
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors ${
+                      locality === preset
+                        ? 'bg-[#14213D] text-white border-[#14213D]'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div>

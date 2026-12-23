@@ -1,0 +1,110 @@
+JANTA CHECK – BE THE CHANGE
+Tagline: Making Government Work Transparent
+Verified Technology Stack, Architecture & Implementation Notes
+================================================================
+
+1. VERIFICATION STATUS
+- Source inspected directly from project files (package.json, server.ts,
+  src/server/demoStore.ts, supabase/migrations/*.sql, .env.example,
+  capacitor.config.json, vercel.json, vite.config.ts, src/lib/*, src/three/*).
+- Runtime status verified via live /api/config-status:
+    mode: "demo" | supabaseConfigured: false | geminiConfigured: true
+- Live /api/analytics summary (demo DB): 5 total (1 pending, 2 in progress,
+  2 resolved, 40% resolution rate).
+- Live /api/city-heatmap: blends live DB records with Bengaluru sample ward
+  metrics (387 total across 6 wards: Electronic City, Indiranagar, Koramangala,
+  MG Road Central, Jayanagar, Whitefield Tech Hub).
+- Unit tests: 11/11 passing (src/lib/civicLogic.test.ts).
+
+2. FRONTEND TECHNOLOGIES (RUNNING INSIDE THE APP)
+- Languages: TypeScript (7.0.2 devDep), HTML5, CSS3, JavaScript (ES Modules)
+- UI Framework: React 19.0.1 + React DOM 19.0.1
+- Routing: React Router DOM 7.18.6
+- Styling & Animation: Tailwind CSS 4.3.3 (@tailwindcss/vite), Motion 12.23.24,
+  Lucide React 0.546.0 icons
+- Data Visualization: Recharts 3.11.1
+- 3D Visualization: Three.js 0.187.0 (interactive Bengaluru 3D digital twin
+  with clear day & night lighting, Namma Metro, traffic, ward zones & markers)
+- Maps: Leaflet 1.9.4 + OpenStreetMap tiles (active Live Map at /map);
+  MapLibre GL 6.23.0 is installed in dependencies as an optional/legacy engine
+- Offline & Mobile-Ready: vite-plugin-pwa 2.0.0 (Workbox caching, installable
+  web app), browser IndexedDB offline drafts (janta_check_drafts)
+- Localization & Theme: Built-in I18nContext (English, Hindi, Kannada),
+  ThemeContext (Light / Dark mode persisted in localStorage), optional Web
+  Speech Synthesis voice guidance
+
+3. BACKEND TECHNOLOGIES (RUNNING INSIDE THE APP)
+- Runtime & Language: Node.js 22.x (v22.24.0 verified), TypeScript executed
+  via tsx 4.21.0
+- Framework: Express 4.21.2 (server.ts — 41 /api/* REST endpoints)
+- File Uploads: Multer 2.5.0 (JPEG / PNG / WebP validation)
+- Security & Auth: crypto.scryptSync password hashing with timingSafeEqual,
+  HMAC-signed session tokens (SESSION_SECRET), in-memory rate limiting,
+  role-based access checks (citizen, officer, admin)
+- Key REST API Groups:
+  * Auth: /api/auth/register, /login, /demo-login, /forgot-password, /me,
+    /profile, /preferences, /account
+  * Uploads & AI: /api/uploads, /api/ai/analyze-image, /api/ai/assist-complaint
+  * Geocoding: /api/geocode/reverse, /api/geocode/search (Nominatim proxy with
+    1 req/s rate limit & caching)
+  * Reports: /api/reports, /api/reports/:id, /check-duplicates,
+    /support-duplicate, /vote, /follow, /comments, /flag, /verify
+  * Maps/Analytics/Community: /api/city-heatmap, /api/analytics,
+    /api/leaderboard, /api/projects, /api/campaigns, /api/campaigns/:id/sign,
+    /api/notifications
+  * Admin: /api/admin/overview, /users/:id/role, /reports/:id/assign,
+    /projects, /duplicates/:id, /settings
+  * System: /api/health, /api/config-status, /api/app-package-status
+
+4. DATABASE & FILE STORAGE (DUAL MODE)
+- Production Schema: Supabase PostgreSQL (@supabase/supabase-js 2.119.2) with
+  Row Level Security (RLS) in supabase/migrations/001–003*.sql
+- 16 Verified SQL Tables:
+  profiles, reports, report_images, report_votes, report_comments,
+  report_status_history, duplicate_reports, officer_assignments,
+  resolution_verifications, notifications, civic_points_transactions,
+  badges, user_badges, infrastructure_projects, admin_audit_logs,
+  civic_campaigns
+- Storage Bucket (Code Truth): server.ts uploads to "civic-evidence"
+  (note: README.md text mentions "report-images" — discrepancy noted accurately)
+- Active Local Demo Mode (when Supabase keys are unset):
+  Persistent JSON store at data/janta-check-store.json + local /uploads/ folder
+
+5. AI & EXTERNAL SERVICES (RUNNING INSIDE THE APP)
+- Google Gemini API (@google/genai 3.6.1) called server-side via
+  aiClient.interactions.create (API key NEVER exposed to browser):
+  * Primary model: gemini-3.5-flash-lite (vision classification + Smart
+    Complaint Assistant with structured JSON schema, minimal thinking)
+  * Automatic fallback vision model: gemini-4-hydrogen (low thinking)
+  * 20-second timeout + quota detection + manual fallback
+- OpenStreetMap tiles & Nominatim geocoding API (server-proxied)
+- Browser Geolocation API & Web Speech Synthesis API
+
+6. ENVIRONMENT VARIABLE NAMES ONLY (NO VALUES / NO SECRETS)
+- GEMINI_API_KEY
+- APP_URL
+- VITE_SUPABASE_URL
+- VITE_SUPABASE_ANON_KEY
+- SUPABASE_SERVICE_ROLE_KEY
+- SESSION_SECRET
+- ANDROID_APK_URL
+
+7. DEVELOPMENT & BUILD TOOLS (USED TO BUILD — NOT INSIDE RUNTIME APP)
+- Development platform: AI Studio Build & AI coding assistant
+- Build/Dev tooling: Vite 8.3.0, TypeScript 7.0.2, esbuild 0.25.0,
+  tsx 4.21.0, autoprefixer 10.4.21
+- Testing: Node built-in test runner via tsx --test
+- Deployment / Mobile Configs Present:
+  * vercel.json (static SPA config)
+  * npm start (NODE_ENV=production tsx server.ts)
+  * capacitor.config.json (Android ID: org.jantacheck.civicapp; compiled APK
+    not currently present in public/downloads/)
+
+8. NOT YET IMPLEMENTED (FUTURE SCOPE)
+- Direct official government department portal API sync (app currently
+  provides copy-ready grievance text packets for manual filing)
+- SMS / WhatsApp status notifications
+- Automated contractor SLA escalation / penalties
+- AI-based before/after image difference scoring
+- Published Google Play Store & Apple App Store native apps
+- Full voice-only regional-language complaint filing

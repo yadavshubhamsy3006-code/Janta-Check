@@ -1,12 +1,17 @@
 import type {
   AIAnalysisResult,
   AdminAuditLog,
+  CityHeatmapResponse,
+  CivicCampaign,
   CivicNotification,
   CivicReport,
   CivicTrendInsight,
   ComplaintAssistantSuggestion,
   DuplicateLinkView,
   DuplicateMatch,
+  GovernmentPortalTarget,
+  HeatmapCategoryFilter,
+  HeatmapTimeFilter,
   InfrastructureProject,
   IssueCategory,
   NotificationPreferences,
@@ -49,11 +54,30 @@ export interface AnalyticsResponse {
   isDemoDataset: boolean;
 }
 
+const TOKEN_STORAGE_KEY = 'jc_session_token';
+
 class ApiClient {
-  private token: string | null = null;
+  private token: string | null = (() => {
+    try {
+      return typeof window !== 'undefined' ? window.localStorage.getItem(TOKEN_STORAGE_KEY) : null;
+    } catch {
+      return null;
+    }
+  })();
 
   public setToken(token: string | null) {
     this.token = token;
+    try {
+      if (typeof window !== 'undefined') {
+        if (token) {
+          window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+        } else {
+          window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+        }
+      }
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
   }
 
   public getToken(): string | null {
@@ -189,15 +213,22 @@ class ApiClient {
   }
 
   reverseGeocode(lat: number, lng: number) {
-    return this.request<{ locality: string; display_name: string }>(
+    return this.request<{ locality: string; display_name: string; inBengaluru?: boolean }>(
       `/api/geocode/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`
     );
   }
 
   searchLocation(q: string) {
-    return this.request<{ results: Array<{ lat: number; lng: number; display_name: string }> }>(
-      `/api/geocode/search?q=${encodeURIComponent(q)}`
-    );
+    return this.request<{
+      results: Array<{
+        lat: number;
+        lng: number;
+        display_name: string;
+        locality?: string;
+        zone?: string;
+        source?: string;
+      }>;
+    }>(`/api/geocode/search?q=${encodeURIComponent(q)}`);
   }
 
   getReports(params: Record<string, string | number | undefined> = {}) {
@@ -226,14 +257,15 @@ class ApiClient {
     category: string;
     title: string;
     description: string;
+    radiusMeters?: number;
   }) {
-    return this.request<{ duplicates: DuplicateMatch[]; radiusMeters: number }>(
-      '/api/reports/check-duplicates',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }
-    );
+    return this.request<{
+      duplicates: Array<DuplicateMatch & { same_category?: boolean }>;
+      radiusMeters: number;
+    }>('/api/reports/check-duplicates', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   }
 
   createReport(payload: Record<string, unknown>) {
@@ -336,6 +368,25 @@ class ApiClient {
     return this.request<AnalyticsResponse>(`/api/analytics${suffix}`);
   }
 
+  getCityHeatmap(params: { category?: HeatmapCategoryFilter; timeRange?: HeatmapTimeFilter } = {}) {
+    const qs = new URLSearchParams();
+    if (params.category && params.category !== 'all') qs.set('category', params.category);
+    if (params.timeRange && params.timeRange !== 'all') qs.set('timeRange', params.timeRange);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request<CityHeatmapResponse>(`/api/city-heatmap${suffix}`);
+  }
+
+  getAppPackageStatus() {
+    return this.request<{
+      apkAvailable: boolean;
+      apkDownloadUrl: string | null;
+      packageId: string;
+      manifestUrl: string;
+      twaManifestUrl: string;
+      pwaReady: boolean;
+    }>('/api/app-package-status');
+  }
+
   getLeaderboard() {
     return this.request<{ leaderboard: UserProfile[]; transactions: PointsTransaction[] }>(
       '/api/leaderboard'
@@ -348,6 +399,35 @@ class ApiClient {
       externalApiConnected: boolean;
       note: string;
     }>('/api/projects');
+  }
+
+  getCampaigns(params: { locality?: string; reportId?: string } = {}) {
+    const qs = new URLSearchParams();
+    if (params.locality && params.locality !== 'all') qs.set('locality', params.locality);
+    if (params.reportId) qs.set('reportId', params.reportId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request<{ campaigns: CivicCampaign[] }>(`/api/campaigns${suffix}`);
+  }
+
+  createCampaign(payload: {
+    title: string;
+    target_authority: GovernmentPortalTarget;
+    category: IssueCategory;
+    locality: string;
+    report_id?: string;
+    description: string;
+  }) {
+    return this.request<{ campaign: CivicCampaign }>('/api/campaigns', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  signCampaign(campaignId: string) {
+    return this.request<{ campaign: CivicCampaign; signed: boolean }>(
+      `/api/campaigns/${encodeURIComponent(campaignId)}/sign`,
+      { method: 'POST' }
+    );
   }
 
   getAdminOverview() {

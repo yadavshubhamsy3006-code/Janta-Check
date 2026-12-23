@@ -80,37 +80,66 @@ export function PriorityIndicator({
   label: PriorityLabel;
   score: number;
 }) {
-  const styles: Record<PriorityLabel, { text: string; bar: string; icon: React.ReactNode }> = {
+  const styles: Record<
+    PriorityLabel,
+    { pill: string; dot: string; icon: React.ReactNode; tierText: string }
+  > = {
     Critical: {
-      text: 'text-red-700',
-      bar: 'bg-red-600',
+      pill: 'bg-red-50 text-red-700 border-red-200',
+      dot: 'bg-[#EF4444]',
       icon: <ShieldAlert className="w-3.5 h-3.5 text-red-600 shrink-0" />,
+      tierText: 'Critical · High',
     },
     High: {
-      text: 'text-amber-700',
-      bar: 'bg-amber-500',
-      icon: <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />,
+      pill: 'bg-red-50 text-red-700 border-red-200',
+      dot: 'bg-[#EF4444]',
+      icon: <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />,
+      tierText: 'High',
     },
     Medium: {
-      text: 'text-sky-700',
-      bar: 'bg-sky-500',
-      icon: <AlertTriangle className="w-3.5 h-3.5 text-sky-600 shrink-0" />,
+      pill: 'bg-amber-50 text-amber-800 border-amber-200',
+      dot: 'bg-[#F59E0B]',
+      icon: <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />,
+      tierText: 'Mid',
     },
     Low: {
-      text: 'text-slate-600',
-      bar: 'bg-slate-400',
-      icon: <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" />,
+      pill: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+      dot: 'bg-[#10B981]',
+      icon: <Clock className="w-3.5 h-3.5 text-emerald-600 shrink-0" />,
+      tierText: 'Low',
     },
   };
 
   const s = styles[label] || styles.Medium;
   return (
     <div className="inline-flex items-center gap-2">
-      <span className={`inline-flex items-center gap-1 text-xs font-semibold ${s.text}`}>
+      <span
+        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-semibold whitespace-nowrap ${s.pill}`}
+      >
+        <span className={`w-2 h-2 rounded-full shrink-0 ${s.dot}`} />
         {s.icon}
-        <span>{label}</span>
+        <span>{s.tierText}</span>
       </span>
       <span className="text-xs font-mono tabular-nums text-slate-500">{score}/100</span>
+    </div>
+  );
+}
+
+export function PriorityLegendBar() {
+  return (
+    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+      <span className="inline-flex items-center gap-1.5 font-medium text-red-700 bg-red-50 border border-red-200 px-2.5 py-1 rounded-md whitespace-nowrap">
+        <span className="w-2.5 h-2.5 rounded-full bg-[#EF4444]" />
+        <span>Red: High / Critical Priority</span>
+      </span>
+      <span className="inline-flex items-center gap-1.5 font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-md whitespace-nowrap">
+        <span className="w-2.5 h-2.5 rounded-full bg-[#F59E0B]" />
+        <span>Yellow: Mid Priority</span>
+      </span>
+      <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md whitespace-nowrap">
+        <span className="w-2.5 h-2.5 rounded-full bg-[#10B981]" />
+        <span>Green: Low Priority</span>
+      </span>
     </div>
   );
 }

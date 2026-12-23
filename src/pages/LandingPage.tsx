@@ -2,8 +2,10 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { motion } from 'motion/react';
 import {
+  ArrowDown,
   ArrowRight,
   Award,
+  Box,
   Building2,
   Camera,
   CheckCircle2,
@@ -13,14 +15,23 @@ import {
   Lightbulb,
   MapPin,
   ShieldCheck,
+  Smartphone,
   Trash2,
   Trophy,
   Users,
   Wrench,
 } from 'lucide-react';
 import { PublicNavbar } from '../components/PublicNavbar';
-import { PriorityIndicator, ResilientImage, StatusIndicator } from '../components/CivicBadges';
+import {
+  PriorityIndicator,
+  PriorityLegendBar,
+  ResilientImage,
+  StatusIndicator,
+} from '../components/CivicBadges';
+import { CivicCity3DIntro } from '../components/CivicCity3DIntro';
+import { GovCampaignBox } from '../components/GovCampaignBox';
 import { LeafletMapView } from '../components/LeafletMapView';
+import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 import { api, type AnalyticsResponse } from '../lib/api';
 import type { CivicReport, IssueCategory, UserProfile } from '../types/civic';
@@ -61,6 +72,7 @@ function AnimatedStatNumber({ value, loading }: { value: number; loading: boolea
 
 export function LandingPage() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const { t } = useI18n();
   const [reports, setReports] = useState<CivicReport[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null);
@@ -128,12 +140,20 @@ export function LandingPage() {
     'other',
   ];
 
+  const scrollToHomeOverview = () => {
+    document.getElementById('home-overview')?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  const scrollToCity3DView = () => {
+    document.getElementById('city-3d-view')?.scrollIntoView({ behavior: 'smooth' });
+  };
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
       <PublicNavbar />
 
-      {/* Hero Section */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 pb-16">
+      {/* Home Overview Section: Current Status, Live Reports & Hero Actions First */}
+      <section id="home-overview" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-14">
         <div className="grid lg:grid-cols-12 gap-10 items-stretch">
           <motion.div
             initial={{ opacity: 0, y: 12 }}
@@ -153,21 +173,46 @@ export function LandingPage() {
             <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-xl">
               {t.hero.subtitle}
             </p>
-            <div className="flex flex-wrap items-center gap-4 pt-2">
+            <div className="flex flex-wrap items-center gap-3 pt-2">
               <Link
                 to="/report"
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-lg text-sm font-semibold text-white bg-[#14213D] hover:bg-[#1e3159] transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-2 px-5 py-3 rounded-lg text-sm font-semibold text-white bg-[#14213D] hover:bg-[#1e3159] transition-colors whitespace-nowrap"
               >
                 <span>{t.hero.primaryCta}</span>
                 <ArrowRight className="w-4 h-4" />
               </Link>
               <Link
                 to="/map"
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-lg text-sm font-semibold text-[#14213D] bg-white border border-slate-300 hover:bg-slate-50 transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-2 px-5 py-3 rounded-lg text-sm font-semibold text-[#14213D] bg-white border border-slate-300 hover:bg-slate-50 transition-colors whitespace-nowrap"
               >
                 <MapPin className="w-4 h-4 text-[#10B981]" />
                 <span>{t.hero.secondaryCta}</span>
               </Link>
+              {!user && (
+                <Link
+                  to="/register"
+                  className="inline-flex items-center gap-2 px-5 py-3 rounded-lg text-sm font-semibold text-white bg-[#10B981] hover:bg-[#059669] transition-colors whitespace-nowrap"
+                >
+                  <span>Create Account</span>
+                  <ArrowRight className="w-4 h-4" />
+                </Link>
+              )}
+              <Link
+                to="/mobile-app"
+                className="inline-flex items-center gap-2 px-5 py-3 rounded-lg text-sm font-semibold text-[#14213D] bg-white border border-slate-300 hover:bg-slate-50 transition-colors whitespace-nowrap"
+              >
+                <Smartphone className="w-4 h-4 text-[#10B981]" />
+                <span>Phone App / APK</span>
+              </Link>
+              <button
+                type="button"
+                onClick={scrollToCity3DView}
+                className="inline-flex items-center gap-2 px-5 py-3 rounded-lg text-sm font-semibold text-white bg-[#0284c7] hover:bg-[#0369a1] transition-colors whitespace-nowrap shadow-sm"
+              >
+                <Box className="w-4 h-4" />
+                <span>Open 3D City View</span>
+                <ArrowDown className="w-4 h-4" />
+              </button>
             </div>
           </motion.div>
 
@@ -239,6 +284,15 @@ export function LandingPage() {
           </div>
         </div>
       </section>
+
+      {/* Dedicated Sunny 3D Bengaluru Smart City Section */}
+      <div id="city-3d-view" className="scroll-mt-16">
+        <CivicCity3DIntro
+          reports={reports}
+          onSelectReport={(id) => navigate(`/report/${id}`)}
+          onEnterHome={scrollToHomeOverview}
+        />
+      </div>
 
       {/* 1. How Janta Check Works */}
       <section id="how-it-works" className="border-t border-slate-200 bg-white py-16">
@@ -362,7 +416,11 @@ export function LandingPage() {
           </Link>
         </div>
 
-        <div className="mt-8 grid md:grid-cols-2 lg:grid-cols-4 gap-5">
+        <div className="mt-4">
+          <PriorityLegendBar />
+        </div>
+
+        <div className="mt-6 grid md:grid-cols-2 lg:grid-cols-4 gap-5">
           {reports.slice(0, 4).map((report) => (
             <Link
               key={report.id}
@@ -491,6 +549,11 @@ export function LandingPage() {
         </div>
       </section>
 
+      {/* 5.5 Civic Campaign & Official Government Grievance Box */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14">
+        <GovCampaignBox />
+      </section>
+
       {/* 6. SDG 9 & SDG 11 Commitment */}
       <section id="about-us" className="bg-[#14213D] text-white py-16">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -533,7 +596,7 @@ export function LandingPage() {
       </section>
 
       {/* Footer */}
-      <footer className="bg-white border-t border-slate-200 py-10">
+      <footer className="bg-white border-t border-slate-200 py-10 pb-20 md:pb-10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
           <div>
             <p className="font-display font-bold text-[#14213D]">Janta Check</p>
@@ -554,6 +617,16 @@ export function LandingPage() {
             <Link to="/projects" className="hover:text-[#14213D]">
               Know Your Development
             </Link>
+            <Link to="/mobile-app" className="text-[#14213D] font-semibold hover:text-[#10B981]">
+              Phone App / APK
+            </Link>
+            <a
+              href="/Janta-Check-Technical-Architecture.pdf"
+              download="Janta-Check-Technical-Architecture.pdf"
+              className="text-[#14213D] font-semibold hover:text-[#10B981]"
+            >
+              Architecture Deck (PDF)
+            </a>
             <Link to="/login" className="hover:text-[#14213D]">
               {t.nav.login}
             </Link>

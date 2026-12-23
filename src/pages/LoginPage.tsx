@@ -64,6 +64,18 @@ export function LoginPage() {
       <PublicNavbar />
       <div className="max-w-5xl mx-auto px-4 sm:px-6 py-12 grid lg:grid-cols-12 gap-8 items-start">
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+          <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 border border-slate-200">
+            <span className="text-center py-2 rounded-lg text-xs font-semibold bg-white text-[#14213D] shadow-sm">
+              Sign In
+            </span>
+            <Link
+              to="/register"
+              className="text-center py-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-[#14213D] transition-colors"
+            >
+              Create Account
+            </Link>
+          </div>
+
           <div>
             <h1 className="font-display text-2xl font-bold text-[#14213D]">
               {showForgot ? 'Reset Your Password' : 'Sign In to Janta Check'}
@@ -71,7 +83,7 @@ export function LoginPage() {
             <p className="mt-1 text-sm text-slate-600">
               {showForgot
                 ? 'Enter your registered email address to request a reset verification.'
-                : 'Access your civic reports, community verifications, or authorized officer workspace.'}
+                : 'Open your personal page to track posted reports, upvoted issues, Red/Yellow/Green area alerts, and government campaigns.'}
             </p>
           </div>
 

@@ -260,3 +260,105 @@ export interface CivicTrendInsight {
   summary: string;
 }
 
+export type PriorityVisualColor = 'red' | 'yellow' | 'green';
+
+export interface PriorityVisualTier {
+  tier: 'high' | 'mid' | 'low';
+  colorName: PriorityVisualColor;
+  hex: string;
+  badgeLabel: string;
+  shortLabel: string;
+}
+
+export type GovernmentPortalTarget = 'CPGRAMS' | 'Swachhata MoHUA' | 'State Municipal Portal';
+
+export interface CivicCampaign {
+  id: string;
+  title: string;
+  target_authority: GovernmentPortalTarget;
+  portal_url: string;
+  category: IssueCategory;
+  locality: string;
+  report_id?: string;
+  description: string;
+  petition_letter: string;
+  creator_id: string;
+  creator_name: string;
+  supporter_ids: string[];
+  support_count: number;
+  status: 'Open for Signatures' | 'Ready for Official Filing';
+  is_demo: boolean;
+  created_at: string;
+}
+
+export type CityZoneColor = 'RED' | 'YELLOW' | 'GREEN';
+
+export type HeatmapCategoryFilter =
+  | 'all'
+  | 'pothole'
+  | 'garbage'
+  | 'streetlight'
+  | 'road_damage'
+  | 'incomplete_construction'
+  | 'resolved';
+
+export type HeatmapTimeFilter = '7d' | '30d' | '6m' | 'all';
+
+export interface CityZoneHeatmap {
+  area_id: string;
+  area_name: string;
+  latitude: number;
+  longitude: number;
+  total_complaints: number;
+  potholes: number;
+  garbage: number;
+  streetlights: number;
+  road_damage: number;
+  other_issues: number;
+  resolved: number;
+  pending: number;
+  zone: CityZoneColor;
+  health_score: number;
+  data_source: 'live_database' | 'sample_demo';
+  grid_center: [number, number];
+  grid_size: [number, number];
+}
+
+export interface CityHeatmapMarker {
+  id: string;
+  area_id: string;
+  area_name: string;
+  issue_type:
+    | 'pothole'
+    | 'garbage'
+    | 'streetlight'
+    | 'road_damage'
+    | 'illegal_dumping'
+    | 'incomplete_construction';
+  title: string;
+  description: string;
+  ai_summary: string;
+  status: ReportStatus | 'Resolved';
+  priority_score: number;
+  image_url: string;
+  latitude: number;
+  longitude: number;
+  created_at: string;
+  is_sample: boolean;
+  local_offset: [number, number];
+}
+
+export interface CityHeatmapResponse {
+  zones: CityZoneHeatmap[];
+  markers: CityHeatmapMarker[];
+  summary: {
+    totalComplaints: number;
+    pendingComplaints: number;
+    resolvedComplaints: number;
+    criticalZones: number;
+    cityHealthScore: number;
+  };
+  isSampleIncluded: boolean;
+}
+
+

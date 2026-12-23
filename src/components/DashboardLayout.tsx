@@ -86,9 +86,17 @@ export function DashboardLayout({ title, subtitle, children }: DashboardLayoutPr
   const renderLinks = () => (
     <div className="flex flex-col h-full justify-between py-5 px-3">
       <div className="space-y-6">
-        <div className="px-3 flex items-center justify-between">
-          <Link to="/" className="font-display text-lg font-bold tracking-tight text-white">
-            Janta Check
+        <div className="px-2 flex items-center justify-between">
+          <Link to="/" className="inline-flex items-center gap-2.5 shrink-0">
+            <img
+              src="/assets/aistudio/janta_check_logo_under_1mb_152579a9.jpg"
+              alt="Janta Check Official Logo"
+              referrerPolicy="no-referrer"
+              className="h-9 w-auto object-contain rounded-md bg-white px-1 py-0.5 shrink-0"
+            />
+            <span className="font-display text-base font-bold tracking-tight text-white whitespace-nowrap">
+              Janta Check
+            </span>
           </Link>
         </div>
 
@@ -240,7 +248,7 @@ export function DashboardLayout({ title, subtitle, children }: DashboardLayoutPr
                 Demonstration Mode
               </span>
             )}
-            <div className="inline-flex items-center gap-1 border border-slate-200 rounded-lg px-2 py-1 bg-slate-50">
+            <div className="hidden sm:inline-flex items-center gap-1 border border-slate-200 rounded-lg px-2 py-1 bg-slate-50">
               <Globe className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
               <select
                 aria-label="Select workspace language"
@@ -269,9 +277,10 @@ export function DashboardLayout({ title, subtitle, children }: DashboardLayoutPr
             </Link>
             <Link
               to="/report"
-              className="px-3.5 py-2 text-xs font-semibold text-white bg-[#10B981] hover:bg-[#059669] rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="px-3 sm:px-3.5 py-2 text-xs font-semibold text-white bg-[#10B981] hover:bg-[#059669] rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              {t.nav.reportIssue}
+              <span className="sm:hidden">Report</span>
+              <span className="hidden sm:inline">{t.nav.reportIssue}</span>
             </Link>
           </div>
         </header>

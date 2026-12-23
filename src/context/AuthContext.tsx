@@ -59,7 +59,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     (async () => {
       try {
-        const cfg = await api.getConfigStatus();
+        const [cfg] = await Promise.all([
+          api.getConfigStatus(),
+          api.getToken() ? refreshUser() : Promise.resolve(),
+        ]);
         if (active) setConfigStatus(cfg);
       } catch {
         // Ignore initial config probe failure
@@ -70,7 +73,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [refreshUser]);
 
   const login = useCallback(
     async (email: string, password: string) => {

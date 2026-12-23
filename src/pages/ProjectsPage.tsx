@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Building2, ExternalLink, Info } from 'lucide-react';
 import { PublicNavbar } from '../components/PublicNavbar';
 import { DashboardLayout } from '../components/DashboardLayout';
+import { GovCampaignBox } from '../components/GovCampaignBox';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import type { InfrastructureProject } from '../types/civic';
@@ -131,6 +132,8 @@ export function ProjectsPage() {
           ))}
         </div>
       )}
+
+      <GovCampaignBox defaultLocality={user?.locality} />
     </div>
   );
 
